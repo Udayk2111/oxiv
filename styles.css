@@ -625,3 +625,9 @@ input.hp-field { position: absolute !important; left: 0 !important; top: 0 !impo
 @media (max-width: 900px) {
     .apply-aside::after { background: linear-gradient(180deg, rgba(7, 26, 47, 0.55) 0%, rgba(7, 26, 47, 0.88) 100%); }
 }
+
+/* AI image set: square hero frames and focal points */
+.hero-photo-main { aspect-ratio: 1 / 1; max-width: 460px; }
+.hero-photo-small { aspect-ratio: 1 / 1; }
+.apply-aside img.aside-candidate { object-position: 53% 30%; }
+.apply-aside img.aside-employer { object-position: 52% 30%; }
