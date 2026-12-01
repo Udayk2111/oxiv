@@ -3,7 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Oxiv HR Executive & Recruiter Portal | Multi-Role Management Suite</title>
+    <title>Oxiv HR Staff Portal</title>
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -16,49 +18,48 @@
     <div class="auth-overlay" id="authOverlay">
         <div class="auth-card glass-card">
             <div class="auth-brand">
-                <img src="logo.jpg" alt="Oxiv HR Logo" class="auth-logo">
+                <img src="logo.png" alt="Oxiv HR" class="auth-logo">
                 <h2>Oxiv HR Portal Access</h2>
-                <p>Select your login role to access management or recruiter tools.</p>
+                <p>Authorised Oxiv HR staff only.</p>
             </div>
 
             <!-- Login Role Selector Tabs -->
-            <div class="auth-role-tabs">
-                <button type="button" class="role-tab-btn active" id="tabLoginAdmin" onclick="switchLoginRole('admin')">👑 Admin Login</button>
-                <button type="button" class="role-tab-btn" id="tabLoginEmployee" onclick="switchLoginRole('employee')">🎧 Employee Login</button>
+            <div class="auth-role-tabs" role="tablist">
+                <button type="button" class="role-tab-btn active" id="tabLoginAdmin" data-login-role="admin">👑 Admin Login</button>
+                <button type="button" class="role-tab-btn" id="tabLoginEmployee" data-login-role="employee">🎧 Recruiter Login</button>
             </div>
 
             <!-- Admin Login Form -->
-            <div id="adminAuthSection">
+            <form id="adminAuthSection" autocomplete="on">
                 <div class="form-group">
-                    <label for="adminPinInput">Administrator Passcode / PIN</label>
-                    <input type="password" id="adminPinInput" placeholder="Enter Admin PIN (Default: oxiv2026)" value="oxiv2026" autofocus>
+                    <label for="adminPinInput">Admin Key</label>
+                    <input type="password" id="adminPinInput" autocomplete="current-password" placeholder="Enter admin key" required>
                 </div>
-                <button type="button" onclick="doAdminLogin()" class="btn btn-primary btn-block btn-lg" id="adminLoginBtn">Unlock Admin Portal</button>
-                <div class="auth-hint">Default Admin PIN: <strong>oxiv2026</strong></div>
-            </div>
+                <button type="submit" class="btn btn-primary btn-block btn-lg">Unlock Admin Portal</button>
+            </form>
 
             <!-- Employee / Recruiter Login Form -->
-            <div id="employeeAuthSection" class="hidden">
+            <form id="employeeAuthSection" class="hidden" autocomplete="on">
                 <div class="form-group">
                     <label for="empIdInput">Employee ID</label>
-                    <input type="text" id="empIdInput" placeholder="e.g. EMP-101" value="EMP-101">
+                    <input type="text" id="empIdInput" autocomplete="username" placeholder="e.g. EMP-101" required>
                 </div>
                 <div class="form-group">
                     <label for="empPasswordInput">Password</label>
-                    <input type="password" id="empPasswordInput" placeholder="Enter Password" value="123">
+                    <input type="password" id="empPasswordInput" autocomplete="current-password" placeholder="Enter password" required>
                 </div>
-                <button type="button" onclick="doEmployeeLogin()" class="btn btn-cyan btn-block btn-lg" id="employeeLoginBtn">Login to Recruiter Workspace</button>
-                <div class="auth-hint">Demo Employee ID: <strong>EMP-101</strong> (Pass: <strong>123</strong>)</div>
-            </div>
+                <button type="submit" class="btn btn-cyan btn-block btn-lg">Login to Recruiter Workspace</button>
+            </form>
+            <div class="auth-hint" id="authMessage" role="alert"></div>
         </div>
     </div>
 
     <!-- Admin App Wrapper -->
-    <div class="admin-wrapper" id="adminWrapper">
+    <div class="admin-wrapper hidden" id="adminWrapper">
         <!-- Sidebar Navigation -->
         <aside class="admin-sidebar">
             <div class="sidebar-brand">
-                <img src="logo.jpg" alt="Oxiv HR Logo" class="admin-logo">
+                <img src="logo.png" alt="Oxiv HR" class="admin-logo">
                 <div class="brand-sub" id="userRoleBadge">👑 HR Admin Portal</div>
             </div>
 
@@ -69,7 +70,7 @@
                     Dashboard Overview
                 </a>
                 <a href="#candidates" class="menu-item" data-tab="candidates">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
                     Candidate Submissions
                     <span class="badge-count" id="candidateCountBadge">0</span>
                 </a>
@@ -77,6 +78,11 @@
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
                     Employer Requests
                     <span class="badge-count count-cyan" id="employerCountBadge">0</span>
+                </a>
+                <a href="#contacts" class="menu-item" data-tab="contacts">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                    Contact Messages
+                    <span class="badge-count" id="contactCountBadge">0</span>
                 </a>
                 <a href="#employees" class="menu-item" data-tab="employees">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
@@ -88,7 +94,7 @@
                 </a>
                 <a href="#export" class="menu-item" data-tab="export">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                    Import / Export & Sync
+                    Import / Export
                 </a>
             </nav>
 
@@ -110,10 +116,10 @@
 
             <div class="sidebar-footer">
                 <div class="user-info">
-                    <strong id="loggedUserName">Uday Kiran Cheruku</strong>
-                    <span id="loggedUserRole">Director - Oxiv HR</span>
+                    <strong id="loggedUserName"></strong>
+                    <span id="loggedUserRole"></span>
                 </div>
-                <button type="button" class="btn-logout" id="logoutBtn" onclick="doLockPortal()">Lock Portal</button>
+                <button type="button" class="btn-logout" id="logoutBtn">Log Out</button>
             </div>
         </aside>
 
@@ -126,8 +132,8 @@
                     <span class="location-tag">📍 Hyderabad Head Office (Gachibowli)</span>
                 </div>
                 <div class="topbar-right">
-                    <button type="button" class="btn btn-outline btn-sm" id="syncSheetBtn" style="color: #10b981; border-color: #10b981;">🔄 Sync Google Sheet</button>
-                    <a href="index.html" target="_blank" class="btn btn-outline btn-sm">View Website ↗</a>
+                    <button type="button" class="btn btn-outline btn-sm" id="syncSheetBtn">🔄 Refresh Data</button>
+                    <a href="index.html" target="_blank" rel="noopener" class="btn btn-outline btn-sm">View Website ↗</a>
                 </div>
             </header>
 
@@ -156,7 +162,7 @@
 
                         <div class="kpi-card">
                             <div class="kpi-header">
-                                <span>Tomorrow's Interview Shortlist</span>
+                                <span>Scheduled Interviews</span>
                                 <div class="kpi-icon bg-teal">📅</div>
                             </div>
                             <div class="kpi-value" id="kpiTomorrowShortlistCount">0</div>
@@ -168,13 +174,13 @@
                                 <span>Active Recruiter Accounts</span>
                                 <div class="kpi-icon bg-cyan">🎧</div>
                             </div>
-                            <div class="kpi-value" id="kpiActiveRecruitersCount">2</div>
+                            <div class="kpi-value" id="kpiActiveRecruitersCount">0</div>
                             <div class="kpi-sub">Team Staff Members</div>
                         </div>
                     </div>
 
                     <!-- Recent Activity Stream -->
-                    <div class="grid grid-2" style="grid-template-columns: 1fr 1fr; margin-top: 30px; gap: 24px;">
+                    <div class="grid grid-2 overview-lists">
                         <div class="glass-card">
                             <h3>Recent Candidate Submissions</h3>
                             <div class="activity-list" id="recentCandidatesList">
@@ -200,19 +206,9 @@
                         <div class="filter-box">
                             <select id="candidateSpecialtyFilter">
                                 <option value="all">All Specialties</option>
-                                <option value="BDS Resident Dental Surgeon">BDS Resident Dental Surgeon</option>
-                                <option value="MDS Endodontist Specialist">MDS Endodontist Specialist</option>
-                                <option value="ICU / OT Staff Nurse">ICU / OT Staff Nurse</option>
-                                <option value="Resident Medical Officer (RMO)">Resident Medical Officer (RMO)</option>
-                                <option value="CT / MRI Technologist">CT / MRI Technologist</option>
                             </select>
                         </div>
-                        <label for="csvFileInput" class="btn btn-cyan" style="margin-left: auto; cursor: pointer;">
-                            📤 Import CSV File
-                        </label>
-                        <input type="file" id="csvFileInput" accept=".csv" style="display: none;">
-                        <button type="button" class="btn btn-primary" id="exportCandidatesCsvBtn">📥 Export CSV</button>
-                        <button type="button" class="btn btn-outline" id="clearCandidateTableBtn" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.4);">🗑️ Clear Data</button>
+                        <button type="button" class="btn btn-primary push-right admin-only" id="exportCandidatesCsvBtn">📥 Export CSV</button>
                     </div>
 
                     <div class="table-responsive glass-card">
@@ -225,6 +221,7 @@
                                     <th>Specialty / Role</th>
                                     <th>Exp & Location</th>
                                     <th>Council Reg</th>
+                                    <th>Resume</th>
                                     <th>Pipeline Stage</th>
                                     <th>Actions</th>
                                 </tr>
@@ -258,7 +255,7 @@
                                 <tr>
                                     <th>Timestamp</th>
                                     <th>Hiring Model</th>
-                                    <th>Hospital / Dental Clinic</th>
+                                    <th>Hospital / Clinic</th>
                                     <th>Contact Person</th>
                                     <th>Phone Number</th>
                                     <th>Role Needed</th>
@@ -274,17 +271,35 @@
                     </div>
                 </section>
 
+                <!-- TAB: CONTACT MESSAGES -->
+                <section class="tab-pane" id="tab-contacts">
+                    <div class="table-responsive glass-card">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Timestamp</th>
+                                    <th>Name</th>
+                                    <th>Contact Info</th>
+                                    <th>Message</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="contactTableBody"></tbody>
+                        </table>
+                    </div>
+                </section>
+
                 <!-- TAB: EMPLOYEE TEAM ACCOUNTS -->
                 <section class="tab-pane" id="tab-employees">
                     <div class="section-header text-between">
                         <div>
                             <h2>Recruiter & Employee Team Accounts</h2>
-                            <p>Create credentials for your recruiters to log calls and shortlist candidates for interviews.</p>
+                            <p>Create logins for your recruiters. Passwords are stored securely (hashed) in the Google Sheet and are never shown again.</p>
                         </div>
                         <button type="button" class="btn btn-primary" id="openAddEmployeeModalBtn">➕ Add New Employee Account</button>
                     </div>
 
-                    <div class="table-responsive glass-card" style="margin-top: 20px;">
+                    <div class="table-responsive glass-card spaced">
                         <table class="data-table">
                             <thead>
                                 <tr>
@@ -292,7 +307,6 @@
                                     <th>Recruiter Name</th>
                                     <th>Designation / Role</th>
                                     <th>Phone Number</th>
-                                    <th>Password</th>
                                     <th>Account Status</th>
                                     <th>Actions</th>
                                 </tr>
@@ -311,7 +325,7 @@
                         <p>Track what work your recruiters completed today, candidate call metrics, and shortlisted candidates for tomorrow.</p>
                     </div>
 
-                    <div class="table-responsive glass-card" style="margin-top: 24px;">
+                    <div class="table-responsive glass-card spaced">
                         <table class="data-table">
                             <thead>
                                 <tr>
@@ -338,10 +352,10 @@
                     </div>
 
                     <!-- Call Activity Logger Form -->
-                    <div class="grid grid-2" style="grid-template-columns: 1fr 1fr; margin-top: 24px; gap: 24px;">
+                    <div class="grid grid-2 overview-lists">
                         <div class="glass-card">
                             <h3>📞 Log Today's Calling Metrics</h3>
-                            <form id="dailyCallLogForm" style="margin-top: 16px;">
+                            <form id="dailyCallLogForm" class="spaced-form">
                                 <div class="form-row">
                                     <div class="form-group">
                                         <label for="logCallsMade">Total Candidate Calls Made Today *</label>
@@ -354,7 +368,7 @@
                                 </div>
                                 <div class="form-group">
                                     <label for="logShiftNotes">End of Shift Notes / Highlights</label>
-                                    <textarea id="logShiftNotes" rows="3" placeholder="Briefly mention high-priority BDS/MDS or Nurse profiles spoken to today..."></textarea>
+                                    <textarea id="logShiftNotes" rows="3" placeholder="High-priority profiles spoken to today..."></textarea>
                                 </div>
                                 <button type="submit" class="btn btn-primary btn-block">Save Today's Call Log</button>
                             </form>
@@ -363,15 +377,15 @@
                         <!-- Tomorrow Shortlist Quick Add -->
                         <div class="glass-card">
                             <h3>📅 Shortlist Candidate for Tomorrow's Interview</h3>
-                            <form id="addTomorrowShortlistForm" style="margin-top: 16px;">
+                            <form id="addTomorrowShortlistForm" class="spaced-form">
                                 <div class="form-group">
                                     <label for="shortCandName">Candidate Full Name *</label>
-                                    <input type="text" id="shortCandName" placeholder="Dr. Ananya / Nurse Priya" required>
+                                    <input type="text" id="shortCandName" placeholder="Candidate full name" required>
                                 </div>
                                 <div class="form-row">
                                     <div class="form-group">
                                         <label for="shortCandPhone">Candidate Phone *</label>
-                                        <input type="tel" id="shortCandPhone" placeholder="8309972506" required>
+                                        <input type="tel" id="shortCandPhone" inputmode="tel" placeholder="10-digit mobile number" required>
                                     </div>
                                     <div class="form-group">
                                         <label for="shortCandRole">Specialty / Role *</label>
@@ -380,8 +394,8 @@
                                 </div>
                                 <div class="form-row">
                                     <div class="form-group">
-                                        <label for="shortTargetClinic">Client Hospital / Dental Clinic *</label>
-                                        <input type="text" id="shortTargetClinic" placeholder="Dantam Dental / Care Hospitals" required>
+                                        <label for="shortTargetClinic">Client Hospital / Clinic *</label>
+                                        <input type="text" id="shortTargetClinic" placeholder="Client facility name" required>
                                     </div>
                                     <div class="form-group">
                                         <label for="shortInterviewTime">Interview Reporting Time *</label>
@@ -398,19 +412,19 @@
                 <section class="tab-pane" id="tab-tomorrow-interviews">
                     <div class="section-header text-between">
                         <div>
-                            <h2>Tomorrow's Scheduled Client Interviews</h2>
-                            <p>Candidates shortlisted by recruiters for client hospital/clinic interviews tomorrow.</p>
+                            <h2>Scheduled Client Interviews</h2>
+                            <p>Candidates shortlisted by recruiters for upcoming client interviews.</p>
                         </div>
                     </div>
 
-                    <div class="table-responsive glass-card" style="margin-top: 24px;">
+                    <div class="table-responsive glass-card spaced">
                         <table class="data-table">
                             <thead>
                                 <tr>
                                     <th>Candidate Name</th>
                                     <th>Contact Phone</th>
                                     <th>Specialty / Role</th>
-                                    <th>Client Hospital / Dental Clinic</th>
+                                    <th>Client Hospital / Clinic</th>
                                     <th>Interview Time</th>
                                     <th>Shortlisted By</th>
                                     <th>Actions</th>
@@ -423,25 +437,18 @@
                     </div>
                 </section>
 
-                <!-- TAB 5: EXPORT & WEBHOOK MONITOR -->
+                <!-- TAB: IMPORT / EXPORT -->
                 <section class="tab-pane" id="tab-export">
                     <div class="glass-card">
-                        <h3>Google Sheets Webhook & Data Management</h3>
-                        <p style="color: var(--text-muted); margin-bottom: 20px;">
-                            Active Google Apps Script Webhook Endpoint for logging rows into Google Sheet and serving live data to Admin Portal.
+                        <h3>Import & Export</h3>
+                        <p class="muted-text">
+                            All data lives in your Google Sheet. Importing a CSV adds the rows to the "Candidates" tab.
+                            CSV columns: timestamp, name, phone, email, specialty, experience, location, councilReg, bio.
                         </p>
-
-                        <div class="form-group">
-                            <label>Configured Webhook Endpoint URL</label>
-                            <input type="text" id="adminWebhookUrlInput" readonly style="background: rgba(255,255,255,0.05); color: #ffffff;">
-                        </div>
-
-                        <div style="margin-top: 24px; display: flex; gap: 16px; flex-wrap: wrap;">
-                            <label for="csvFileInput" class="btn btn-cyan" style="cursor: pointer;">
-                                📤 Import Candidate CSV File
-                            </label>
-                            <button type="button" class="btn btn-primary" id="downloadAllCsvBtn">📥 Download Master Data CSV</button>
-                            <button type="button" class="btn btn-outline" id="clearDataBtn" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.4);">🗑️ Clear All Imported Data</button>
+                        <div class="export-actions">
+                            <label for="csvFileInput" class="btn btn-cyan">📤 Import Candidate CSV</label>
+                            <input type="file" id="csvFileInput" accept=".csv" class="hidden">
+                            <button type="button" class="btn btn-primary" id="downloadAllCsvBtn">📥 Download Candidates & Employers CSV</button>
                         </div>
                     </div>
                 </section>
@@ -455,7 +462,7 @@
             <button type="button" class="modal-close" id="closeAddEmployeeModal">&times;</button>
             <div class="modal-header">
                 <h2>➕ Create New Employee Account</h2>
-                <p>Provide ID and password for your recruiter team member.</p>
+                <p>Share the ID and password with the recruiter privately. The password cannot be viewed later.</p>
             </div>
             <form id="createEmployeeForm">
                 <div class="form-row">
@@ -465,22 +472,22 @@
                     </div>
                     <div class="form-group">
                         <label for="newEmpName">Full Name *</label>
-                        <input type="text" id="newEmpName" placeholder="e.g. Kavya Sri" required>
+                        <input type="text" id="newEmpName" placeholder="Recruiter full name" required>
                     </div>
                 </div>
                 <div class="form-row">
                     <div class="form-group">
                         <label for="newEmpRole">Designation / Role *</label>
-                        <input type="text" id="newEmpRole" placeholder="Senior Dental Recruiter" required>
+                        <input type="text" id="newEmpRole" placeholder="e.g. Senior Recruiter" required>
                     </div>
                     <div class="form-group">
                         <label for="newEmpPhone">Phone Number *</label>
-                        <input type="tel" id="newEmpPhone" placeholder="8309972506" required>
+                        <input type="tel" id="newEmpPhone" inputmode="tel" placeholder="10-digit mobile number" required>
                     </div>
                 </div>
                 <div class="form-group">
                     <label for="newEmpPassword">Account Password *</label>
-                    <input type="password" id="newEmpPassword" placeholder="Set Password for Employee" required>
+                    <input type="password" id="newEmpPassword" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required>
                 </div>
                 <button type="submit" class="btn btn-primary btn-block btn-lg">Create Employee Credentials</button>
             </form>
@@ -490,6 +497,7 @@
     <!-- Admin Toast Container -->
     <div class="toast-container" id="adminToastContainer"></div>
 
+    <script src="config.js"></script>
     <script src="admin-app.js"></script>
 </body>
 </html>

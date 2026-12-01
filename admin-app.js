@@ -1,778 +1,683 @@
 /* ==========================================================================
-   Oxiv HR Dual-Role Authentication & Recruiter Operations Engine
+   Oxiv HR Staff Portal (admin + recruiter)
+   All logins are checked by the Google Apps Script backend
+   (google-apps-script.js). This file holds no passwords or keys.
    ========================================================================== */
 
-const ADMIN_PASSCODE = 'oxiv2026';
-const GOOGLE_WEBHOOK_URL = localStorage.getItem('oxiv_webhook_url') || 'https://script.google.com/macros/s/AKfycbwWauULexDVgJqAklqaKFd_Nofj4D_JalY1jbiVc3zpGUc5U2_sEgh0mNM-3IdstpKEww/exec';
+const API_URL = (window.OXIV_CONFIG || {}).API_URL || '';
+const SESSION_KEY = 'oxiv_portal_session';
+const STAGES = ['New', 'Screened', 'Shortlisted', 'Interview Scheduled', 'Selected', 'Joined', 'Rejected'];
 
-// Default Recruiter Accounts Seed
-const DEFAULT_EMPLOYEES = [
-    {
-        empId: 'EMP-101',
-        name: 'Kavya Sri',
-        role: 'Senior Dental Recruiter',
-        phone: '8309972506',
-        password: '123',
-        status: 'Active'
-    },
-    {
-        empId: 'EMP-102',
-        name: 'Rohan Verma',
-        role: 'Nursing & RMO Recruiter',
-        phone: '8985348506',
-        password: '123',
-        status: 'Active'
-    }
-];
+let SESSION = null; // { token, user }
+let DATA = { candidates: [], employers: [], contacts: [], employees: [], worklogs: [], interviews: [] };
 
-// Current Logged User State
-let CURRENT_USER = null;
-
-let REMOTE_CANDIDATES = [];
-let REMOTE_EMPLOYERS = [];
-
-// On DOM Ready
 document.addEventListener('DOMContentLoaded', () => {
-    checkSavedSession();
+    initLogin();
     initSidebarMenu();
-    initDataState();
+    initFilters();
     initEmployeeAccountManager();
     initRecruiterWorkspaceForms();
-    fetchGoogleSheetData();
+    initCsvImport();
+    restoreSession();
 });
 
-// Check Session on Startup
-function checkSavedSession() {
-    const overlay = document.getElementById('authOverlay');
-    const saved = JSON.parse(sessionStorage.getItem('oxiv_current_user') || 'null');
-    
-    if (saved) {
-        CURRENT_USER = saved;
-        if (overlay) overlay.style.display = 'none';
-        applyRoleViews();
-    } else {
-        if (overlay) overlay.style.display = 'flex';
+/* ------------------------------------------------------------ helpers -- */
+
+function esc(value) {
+    return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function digits(value) {
+    return String(value || '').replace(/\D/g, '').slice(-10);
+}
+
+function safeUrl(url) {
+    return /^https:\/\//i.test(String(url || '')) ? String(url) : '';
+}
+
+function waLink(phone, text) {
+    const d = digits(phone);
+    return d.length === 10 ? `https://wa.me/91${d}?text=${encodeURIComponent(text)}` : '';
+}
+
+async function api(action, body = {}) {
+    if (!API_URL) throw new Error('API_URL is missing in config.js');
+    const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action, token: SESSION && SESSION.token, ...body })
+    });
+    let data;
+    try {
+        data = await res.json();
+    } catch (err) {
+        throw new Error('Unexpected response from the Google Apps Script backend.');
+    }
+    if (data.code === 'auth') {
+        logout('Your session expired. Please log in again.');
+        throw new Error(data.message);
+    }
+    if (data.status !== 'success') throw new Error(data.message || 'Request failed');
+    return data;
+}
+
+async function busy(button, fn) {
+    const label = button ? button.textContent : '';
+    if (button) { button.disabled = true; button.textContent = 'Please wait…'; }
+    try {
+        return await fn();
+    } catch (err) {
+        showAdminToast(err.message, true);
+    } finally {
+        if (button) { button.disabled = false; button.textContent = label; }
     }
 }
 
-// Role Switcher in Login Modal
-window.switchLoginRole = function(role) {
-    const btnAdmin = document.getElementById('tabLoginAdmin');
-    const btnEmp = document.getElementById('tabLoginEmployee');
-    const secAdmin = document.getElementById('adminAuthSection');
-    const secEmp = document.getElementById('employeeAuthSection');
+/* -------------------------------------------------------------- login -- */
 
-    if (role === 'admin') {
-        btnAdmin.classList.add('active');
-        btnEmp.classList.remove('active');
-        secAdmin.classList.remove('hidden');
-        secEmp.classList.add('hidden');
-    } else {
-        btnEmp.classList.add('active');
-        btnAdmin.classList.remove('active');
-        secEmp.classList.remove('hidden');
-        secAdmin.classList.add('hidden');
-    }
-};
+function initLogin() {
+    document.querySelectorAll('[data-login-role]').forEach(btn => {
+        btn.addEventListener('click', () => switchLoginRole(btn.dataset.loginRole));
+    });
 
-// Admin Login Action
-window.doAdminLogin = function() {
-    const pinInput = document.getElementById('adminPinInput');
-    const pin = pinInput ? pinInput.value.trim().toLowerCase() : '';
-    const overlay = document.getElementById('authOverlay');
+    document.getElementById('adminAuthSection').addEventListener('submit', e => {
+        e.preventDefault();
+        login({ role: 'admin', key: document.getElementById('adminPinInput').value }, e.submitter);
+    });
 
-    if (!pin || pin === ADMIN_PASSCODE.toLowerCase() || pin === 'oxiv' || pin === '1234') {
-        CURRENT_USER = {
-            role: 'admin',
-            empId: 'ADMIN-01',
-            name: 'Uday Kiran Cheruku',
-            designation: 'Director - Oxiv HR'
-        };
-        sessionStorage.setItem('oxiv_current_user', JSON.stringify(CURRENT_USER));
-        if (overlay) overlay.style.display = 'none';
-        applyRoleViews();
-        showAdminToast('Welcome Administrator!');
-    } else {
-        showAdminToast('Incorrect Admin Passcode! Default PIN: oxiv2026');
-    }
-};
-
-// Employee / Recruiter Login Action
-window.doEmployeeLogin = function() {
-    const empId = document.getElementById('empIdInput').value.trim().toUpperCase();
-    const password = document.getElementById('empPasswordInput').value.trim();
-    const overlay = document.getElementById('authOverlay');
-
-    const employees = getEmployeesList();
-    const emp = employees.find(x => x.empId === empId && x.password === password);
-
-    if (emp) {
-        CURRENT_USER = {
+    document.getElementById('employeeAuthSection').addEventListener('submit', e => {
+        e.preventDefault();
+        login({
             role: 'employee',
-            empId: emp.empId,
-            name: emp.name,
-            designation: emp.role
-        };
-        sessionStorage.setItem('oxiv_current_user', JSON.stringify(CURRENT_USER));
-        if (overlay) overlay.style.display = 'none';
-        applyRoleViews();
-        showAdminToast(`Welcome ${emp.name}!`);
-    } else {
-        showAdminToast('Invalid Employee ID or Password!');
-    }
-};
+            empId: document.getElementById('empIdInput').value.trim(),
+            password: document.getElementById('empPasswordInput').value
+        }, e.submitter);
+    });
 
-// Lock Portal Action
-window.doLockPortal = function() {
-    sessionStorage.removeItem('oxiv_current_user');
-    CURRENT_USER = null;
-    const overlay = document.getElementById('authOverlay');
-    if (overlay) overlay.style.display = 'flex';
-};
-
-// Apply UI Views Scoped by Role
-function applyRoleViews() {
-    if (!CURRENT_USER) return;
-
-    const adminMenu = document.getElementById('adminSidebarMenu');
-    const empMenu = document.getElementById('employeeSidebarMenu');
-    const userName = document.getElementById('loggedUserName');
-    const userRole = document.getElementById('loggedUserRole');
-    const userBadge = document.getElementById('userRoleBadge');
-
-    if (userName) userName.textContent = CURRENT_USER.name;
-    if (userRole) userRole.textContent = CURRENT_USER.designation;
-
-    if (CURRENT_USER.role === 'admin') {
-        if (userBadge) userBadge.textContent = '👑 HR Admin Portal';
-        if (adminMenu) adminMenu.classList.remove('hidden');
-        if (empMenu) empMenu.classList.add('hidden');
-        switchTab('overview');
-    } else {
-        if (userBadge) userBadge.textContent = '🎧 Recruiter Workspace';
-        if (adminMenu) adminMenu.classList.add('hidden');
-        if (empMenu) empMenu.classList.remove('hidden');
-        switchTab('recruiter-workspace');
-    }
-
-    renderAllData();
+    document.getElementById('logoutBtn').addEventListener('click', () => logout());
 }
 
-// Sidebar Navigation
-function initSidebarMenu() {
-    document.querySelectorAll('.menu-item').forEach(item => {
-        item.addEventListener('click', function(e) {
-            e.preventDefault();
-            const targetTab = this.dataset.tab;
-            switchTab(targetTab);
-        });
+function switchLoginRole(role) {
+    const isAdmin = role === 'admin';
+    document.getElementById('tabLoginAdmin').classList.toggle('active', isAdmin);
+    document.getElementById('tabLoginEmployee').classList.toggle('active', !isAdmin);
+    document.getElementById('adminAuthSection').classList.toggle('hidden', !isAdmin);
+    document.getElementById('employeeAuthSection').classList.toggle('hidden', isAdmin);
+    setAuthMessage('');
+}
+
+function setAuthMessage(msg) {
+    const node = document.getElementById('authMessage');
+    if (node) node.textContent = msg;
+}
+
+async function checkBackendVersion() {
+    // An old backend returns all private data on GET and has no "version".
+    // Refuse to send credentials to it.
+    const res = await fetch(API_URL);
+    const info = await res.json().catch(() => ({}));
+    if (!(info && info.service === 'oxiv-hr' && info.version >= 2)) {
+        throw new Error('The Google Apps Script backend is outdated. Paste google-apps-script.js into Apps Script and deploy a new version first.');
+    }
+}
+
+async function login(credentials, button) {
+    setAuthMessage('');
+    await busy(button, async () => {
+        try {
+            await checkBackendVersion();
+            const res = await api('login', credentials);
+            if (res.auth !== 'ok' || !res.token) throw new Error('Login failed.');
+            SESSION = { token: res.token, user: res.user };
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify(SESSION));
+            document.getElementById('adminPinInput').value = '';
+            document.getElementById('empPasswordInput').value = '';
+            enterPortal();
+            showAdminToast(`Welcome, ${res.user.name}!`);
+        } catch (err) {
+            setAuthMessage(err.message);
+            throw err;
+        }
     });
 }
 
-function switchTab(targetTab) {
-    document.querySelectorAll('.menu-item').forEach(m => m.classList.remove('active'));
-    document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+function restoreSession() {
+    try {
+        SESSION = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+    } catch (err) {
+        SESSION = null;
+    }
+    if (SESSION && SESSION.token) {
+        enterPortal();
+    } else {
+        showLogin();
+    }
+}
 
-    const activeLink = document.querySelector(`.menu-item[data-tab="${targetTab}"]`);
-    if (activeLink) activeLink.classList.add('active');
+function showLogin() {
+    document.getElementById('authOverlay').style.display = 'flex';
+    document.getElementById('adminWrapper').classList.add('hidden');
+}
 
-    const pane = document.getElementById(`tab-${targetTab}`);
-    if (pane) pane.classList.add('active');
+function logout(message) {
+    SESSION = null;
+    DATA = { candidates: [], employers: [], contacts: [], employees: [], worklogs: [], interviews: [] };
+    sessionStorage.removeItem(SESSION_KEY);
+    showLogin();
+    setAuthMessage(message || '');
+}
 
-    const pageTitle = document.getElementById('pageTitle');
-    if (pageTitle) {
-        const titles = {
-            'overview': 'Executive Performance Dashboard',
-            'candidates': 'Registered Candidate Submissions',
-            'employers': 'Employer Staffing Requests',
-            'employees': 'Recruiter Team Accounts',
-            'recruiter-audit': "Today's Recruiter Work Audit",
-            'recruiter-workspace': 'My Daily Recruiter Workspace',
-            'tomorrow-interviews': "Tomorrow's Scheduled Interviews",
-            'export': 'Data Export & Webhook Integration'
+function enterPortal() {
+    document.getElementById('authOverlay').style.display = 'none';
+    document.getElementById('adminWrapper').classList.remove('hidden');
+    applyRoleViews();
+    loadData();
+}
+
+function isAdmin() {
+    return SESSION && SESSION.user && SESSION.user.role === 'admin';
+}
+
+function applyRoleViews() {
+    const user = SESSION.user;
+    document.getElementById('loggedUserName').textContent = user.name;
+    document.getElementById('loggedUserRole').textContent = user.designation || '';
+    document.getElementById('userRoleBadge').textContent = isAdmin() ? '👑 HR Admin Portal' : '🎧 Recruiter Workspace';
+    document.getElementById('adminSidebarMenu').classList.toggle('hidden', !isAdmin());
+    document.getElementById('employeeSidebarMenu').classList.toggle('hidden', isAdmin());
+    document.body.classList.toggle('role-employee', !isAdmin());
+    switchTab(isAdmin() ? 'overview' : 'recruiter-workspace');
+}
+
+/* --------------------------------------------------------------- data -- */
+
+async function loadData(button) {
+    await busy(button, async () => {
+        const res = await api('data');
+        DATA = {
+            candidates: res.candidates || [],
+            employers: res.employers || [],
+            contacts: res.contacts || [],
+            employees: res.employees || [],
+            worklogs: res.worklogs || [],
+            interviews: res.interviews || []
         };
-        pageTitle.textContent = titles[targetTab] || 'Admin Portal';
-    }
-}
-
-// Helper: Employee Accounts Storage
-function getEmployeesList() {
-    const saved = localStorage.getItem('oxiv_employee_accounts');
-    return saved ? JSON.parse(saved) : DEFAULT_EMPLOYEES;
-}
-
-function saveEmployeesList(list) {
-    localStorage.setItem('oxiv_employee_accounts', JSON.stringify(list));
-}
-
-// Employee Accounts Manager UI
-function initEmployeeAccountManager() {
-    const openBtn = document.getElementById('openAddEmployeeModalBtn');
-    const closeBtn = document.getElementById('closeAddEmployeeModal');
-    const modal = document.getElementById('addEmployeeModal');
-    const form = document.getElementById('createEmployeeForm');
-
-    if (openBtn) openBtn.addEventListener('click', () => modal.classList.remove('hidden'));
-    if (closeBtn) closeBtn.addEventListener('click', () => modal.classList.add('hidden'));
-
-    if (form) {
-        form.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const empId = document.getElementById('newEmpId').value.trim().toUpperCase();
-            const name = document.getElementById('newEmpName').value.trim();
-            const role = document.getElementById('newEmpRole').value.trim();
-            const phone = document.getElementById('newEmpPhone').value.trim();
-            const password = document.getElementById('newEmpPassword').value.trim();
-
-            let employees = getEmployeesList();
-            if (employees.some(x => x.empId === empId)) {
-                showAdminToast(`Employee ID ${empId} already exists!`);
-                return;
-            }
-
-            employees.push({ empId, name, role, phone, password, status: 'Active' });
-            saveEmployeesList(employees);
-
-            showAdminToast(`Created Recruiter account for ${name} (${empId})`);
-            form.reset();
-            modal.classList.add('hidden');
-            renderEmployeeAccountsTable();
-        });
-    }
-}
-
-function renderEmployeeAccountsTable() {
-    const tbody = document.getElementById('employeeTableBody');
-    if (!tbody) return;
-
-    const employees = getEmployeesList();
-    const kpiEl = document.getElementById('kpiActiveRecruitersCount');
-    if (kpiEl) kpiEl.textContent = employees.length;
-
-    tbody.innerHTML = employees.map(emp => `
-        <tr>
-            <td><code>${emp.empId}</code></td>
-            <td><strong>${emp.name}</strong></td>
-            <td>${emp.role}</td>
-            <td>📞 ${emp.phone}</td>
-            <td><code>${emp.password}</code></td>
-            <td><span class="tag-verified">${emp.status}</span></td>
-            <td>
-                <button class="btn btn-outline btn-sm" style="color: #ef4444;" onclick="deleteEmployeeAccount('${emp.empId}')">Delete</button>
-            </td>
-        </tr>
-    `).join('');
-}
-
-function deleteEmployeeAccount(empId) {
-    if (confirm(`Delete Recruiter account ${empId}?`)) {
-        let employees = getEmployeesList().filter(x => x.empId !== empId);
-        saveEmployeesList(employees);
-        renderEmployeeAccountsTable();
-        showAdminToast(`Employee ${empId} deleted.`);
-    }
-}
-
-// Recruiter Daily Workspace & Tomorrow Shortlist Engine
-function initRecruiterWorkspaceForms() {
-    const callForm = document.getElementById('dailyCallLogForm');
-    const shortlistForm = document.getElementById('addTomorrowShortlistForm');
-
-    if (callForm) {
-        callForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const callsMade = document.getElementById('logCallsMade').value;
-            const callsConnected = document.getElementById('logCallsConnected').value;
-            const shiftNotes = document.getElementById('logShiftNotes').value.trim();
-
-            let logs = JSON.parse(localStorage.getItem('oxiv_daily_work_logs') || '{}');
-            const today = new Date().toISOString().substring(0, 10);
-
-            const activeUser = CURRENT_USER || { empId: 'ADMIN-01', name: 'Uday Kiran Cheruku' };
-
-            logs[`${activeUser.empId}_${today}`] = {
-                empId: activeUser.empId,
-                name: activeUser.name,
-                date: today,
-                callsMade,
-                callsConnected,
-                shiftNotes,
-                lastActive: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            };
-
-            localStorage.setItem('oxiv_daily_work_logs', JSON.stringify(logs));
-            showAdminToast('Today\'s call metrics logged successfully!');
-            renderAllData();
-        });
-    }
-
-    if (shortlistForm) {
-        shortlistForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const candName = document.getElementById('shortCandName').value.trim();
-            const candPhone = document.getElementById('shortCandPhone').value.trim();
-            const role = document.getElementById('shortCandRole').value.trim();
-            const clinic = document.getElementById('shortTargetClinic').value.trim();
-            const time = document.getElementById('shortInterviewTime').value.trim();
-
-            const activeUser = CURRENT_USER || { empId: 'ADMIN-01', name: 'Uday Kiran Cheruku' };
-
-            let shortlists = JSON.parse(localStorage.getItem('oxiv_tomorrow_interviews') || '[]');
-            shortlists.push({
-                id: 'int-' + Date.now(),
-                candName,
-                candPhone,
-                role,
-                clinic,
-                time,
-                shortlistedBy: activeUser.name + ` (${activeUser.empId})`
-            });
-
-            localStorage.setItem('oxiv_tomorrow_interviews', JSON.stringify(shortlists));
-            showAdminToast(`Shortlisted ${candName} for tomorrow's interview at ${clinic}!`);
-            shortlistForm.reset();
-            renderTomorrowInterviewsTable();
-        });
-    }
-}
-
-// Render Tomorrow Interviews
-function renderTomorrowInterviewsTable() {
-    const tbody = document.getElementById('tomorrowInterviewsTableBody');
-    if (!tbody) return;
-
-    const shortlists = JSON.parse(localStorage.getItem('oxiv_tomorrow_interviews') || '[]');
-    const kpiEl = document.getElementById('kpiTomorrowShortlistCount');
-    if (kpiEl) kpiEl.textContent = shortlists.length;
-
-    if (shortlists.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 30px; color: var(--text-muted);">No candidates shortlisted for tomorrow's interviews yet.</td></tr>`;
-        return;
-    }
-
-    tbody.innerHTML = shortlists.map(item => `
-        <tr>
-            <td><strong>${item.candName}</strong></td>
-            <td>📞 <a href="tel:${item.candPhone}" style="color: inherit;">${item.candPhone}</a></td>
-            <td><span class="tag-verified">${item.role}</span></td>
-            <td><strong>${item.clinic}</strong></td>
-            <td>⏰ ${item.time}</td>
-            <td>${item.shortlistedBy}</td>
-            <td>
-                <a href="https://wa.me/91${item.candPhone}?text=Hi%20${encodeURIComponent(item.candName)},%20your%20interview%20at%20${encodeURIComponent(item.clinic)}%20is%20scheduled%20for%20tomorrow%20at%20${encodeURIComponent(item.time)}." target="_blank" class="btn-wa">💬 Send Venue Slip</a>
-            </td>
-        </tr>
-    `).join('');
-}
-
-// Render Recruiter Work Audit Today
-function renderRecruiterAuditTable() {
-    const tbody = document.getElementById('recruiterAuditTableBody');
-    if (!tbody) return;
-
-    const employees = getEmployeesList();
-    const logs = JSON.parse(localStorage.getItem('oxiv_daily_work_logs') || '{}');
-    const shortlists = JSON.parse(localStorage.getItem('oxiv_tomorrow_interviews') || '[]');
-    const today = new Date().toISOString().substring(0, 10);
-
-    let totalCallsToday = 0;
-
-    tbody.innerHTML = employees.map(emp => {
-        const logKey = `${emp.empId}_${today}`;
-        const work = logs[logKey] || { callsMade: 0, callsConnected: 0, shiftNotes: 'No log submitted today yet', lastActive: 'Inactive' };
-        totalCallsToday += Number(work.callsMade || 0);
-
-        const recruiterShortlists = shortlists.filter(s => s.shortlistedBy && s.shortlistedBy.includes(emp.empId)).length;
-
-        return `
-            <tr>
-                <td><strong>${emp.name}</strong><br><span style="font-size: 12px; color: var(--text-muted);">${emp.empId} • ${emp.role}</span></td>
-                <td><strong style="color: var(--color-cyan); font-size: 16px;">${work.callsMade}</strong> Calls</td>
-                <td><strong>${work.callsConnected}</strong> Spoke</td>
-                <td><span class="badge-count count-cyan">${recruiterShortlists} Candidates</span></td>
-                <td style="font-size: 12px; max-width: 260px;">${work.shiftNotes}</td>
-                <td><span class="tag-verified">${work.lastActive}</span></td>
-            </tr>
-        `;
-    }).join('');
-
-    const kpiCallsEl = document.getElementById('kpiTotalCallsToday');
-    if (kpiCallsEl) kpiCallsEl.textContent = totalCallsToday;
-}
-
-// Load Candidate & Employer Data
-function getCandidateData() {
-    let localSubmissions = JSON.parse(localStorage.getItem('oxiv_submissions') || '[]');
-    let candidatesFromLocal = localSubmissions.filter(s => s.type === 'candidate').map((s, idx) => ({
-        id: `c-loc-${idx}`,
-        timestamp: s.timestamp ? s.timestamp.substring(0, 16).replace('T', ' ') : 'Today',
-        name: s.name || 'N/A',
-        phone: s.phone || 'N/A',
-        email: s.email || 'N/A',
-        specialty: s.specialty || 'General',
-        experience: s.experience || '0',
-        location: s.location || 'Hyderabad',
-        councilReg: s.councilReg || 'N/A',
-        bio: s.bio || 'Form submission',
-        stage: 'Screened'
-    }));
-
-    return [...candidatesFromLocal, ...REMOTE_CANDIDATES];
-}
-
-function getEmployerData() {
-    let localSubmissions = JSON.parse(localStorage.getItem('oxiv_submissions') || '[]');
-    let employersFromLocal = localSubmissions.filter(s => s.type === 'employer').map((s, idx) => ({
-        id: `e-loc-${idx}`,
-        timestamp: s.timestamp ? s.timestamp.substring(0, 16).replace('T', ' ') : 'Today',
-        placementType: s.placementType || 'Permanent Placement',
-        hospitalName: s.hospitalName || 'Clinic',
-        contactPerson: s.contactPerson || 'HR Lead',
-        phone: s.phone || 'N/A',
-        roleRequired: s.roleRequired || 'Staff',
-        count: s.count || '1',
-        notes: s.notes || 'Website Request'
-    }));
-
-    return [...employersFromLocal, ...REMOTE_EMPLOYERS];
+        renderAllData();
+        if (button) showAdminToast('Data refreshed from Google Sheet.');
+    });
 }
 
 function renderAllData() {
-    const candidates = getCandidateData();
-    const employers = getEmployerData();
+    const { candidates, employers, contacts, employees, worklogs, interviews } = DATA;
 
-    const candBadge = document.getElementById('candidateCountBadge');
-    const empBadge = document.getElementById('employerCountBadge');
-    const kpiCand = document.getElementById('kpiTotalCandidates');
+    setText('candidateCountBadge', candidates.length);
+    setText('employerCountBadge', employers.length);
+    setText('contactCountBadge', contacts.length);
+    setText('kpiTotalCandidates', candidates.length);
+    setText('kpiActiveRecruitersCount', employees.length);
+    setText('kpiTomorrowShortlistCount', interviews.length);
+    setText('kpiTotalCallsToday', worklogs.reduce((sum, l) => sum + Number(l.callsMade || 0), 0));
 
-    if (candBadge) candBadge.textContent = candidates.length;
-    if (empBadge) empBadge.textContent = employers.length;
-    if (kpiCand) kpiCand.textContent = candidates.length;
-
-    const permCount = employers.filter(e => e.placementType === 'Permanent Placement').length;
-    const payrollCount = employers.filter(e => e.placementType === 'Payroll & Contract Staffing').length;
-
-    const kpiPerm = document.getElementById('kpiPermanentRequests');
-    const kpiPay = document.getElementById('kpiPayrollRequests');
-
-    if (kpiPerm) kpiPerm.textContent = permCount;
-    if (kpiPay) kpiPay.textContent = payrollCount;
-
-    const webhookInput = document.getElementById('adminWebhookUrlInput');
-    if (webhookInput) webhookInput.value = GOOGLE_WEBHOOK_URL;
-
+    fillSpecialtyFilter(candidates);
     renderOverviewActivity(candidates, employers);
-    renderCandidateTable(candidates);
-    renderEmployerTable(employers);
-    renderEmployeeAccountsTable();
-    renderRecruiterAuditTable();
-    renderTomorrowInterviewsTable();
+    applyCandidateFilter();
+    applyEmployerFilter();
+    renderContactTable(contacts);
+    renderEmployeeAccountsTable(employees);
+    renderRecruiterAuditTable(employees, worklogs, interviews);
+    renderTomorrowInterviewsTable(interviews);
 }
 
-function initDataState() {
-    renderAllData();
-    initFilters();
-    initCsvImport();
+function setText(id, value) {
+    const node = document.getElementById(id);
+    if (node) node.textContent = value;
 }
 
-// FETCH LIVE DATA FROM GOOGLE SHEETS API
-function fetchGoogleSheetData() {
-    if (!GOOGLE_WEBHOOK_URL) return;
-
-    fetch(GOOGLE_WEBHOOK_URL)
-        .then(res => res.json())
-        .then(data => {
-            if (data && data.status === 'success') {
-                if (data.candidates && data.candidates.length) {
-                    REMOTE_CANDIDATES = data.candidates.map((c, idx) => ({
-                        id: `c-gs-${idx}`,
-                        timestamp: c.timestamp ? String(c.timestamp).substring(0, 16).replace('T', ' ') : 'Google Sheet',
-                        name: c.name || 'Candidate',
-                        phone: String(c.phone || ''),
-                        email: c.email || 'N/A',
-                        specialty: c.specialty || 'General',
-                        experience: c.experience || '0',
-                        location: c.location || 'Hyderabad',
-                        councilReg: c.councilReg || 'N/A',
-                        bio: c.bio || 'Google Sheet Import',
-                        stage: c.stage || 'Screened'
-                    }));
-                }
-                if (data.employers && data.employers.length) {
-                    REMOTE_EMPLOYERS = data.employers.map((e, idx) => ({
-                        id: `e-gs-${idx}`,
-                        timestamp: e.timestamp ? String(e.timestamp).substring(0, 16).replace('T', ' ') : 'Google Sheet',
-                        placementType: e.placementType || 'Permanent Placement',
-                        hospitalName: e.hospitalName || 'Facility',
-                        contactPerson: e.contactPerson || 'Contact',
-                        phone: String(e.phone || ''),
-                        roleRequired: e.roleRequired || 'Staff',
-                        count: e.count || '1',
-                        notes: e.notes || 'Google Sheet Import'
-                    }));
-                }
-                renderAllData();
-                showAdminToast(`Synced ${REMOTE_CANDIDATES.length} candidates from Google Sheet!`);
-            }
-        })
-        .catch(err => {
-            console.log('Sheet fetch notice:', err);
-        });
+function fillSpecialtyFilter(candidates) {
+    const select = document.getElementById('candidateSpecialtyFilter');
+    if (!select) return;
+    const current = select.value;
+    const specialties = [...new Set(candidates.map(c => String(c.specialty || '').trim()).filter(Boolean))].sort();
+    select.innerHTML = '<option value="all">All Specialties</option>' +
+        specialties.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    if ([...select.options].some(o => o.value === current)) select.value = current;
 }
 
-// Render Overview Lists
+/* ---------------------------------------------------------- rendering -- */
+
+function emptyRow(cols, text) {
+    return `<tr><td colspan="${cols}" class="empty-cell">${esc(text)}</td></tr>`;
+}
+
 function renderOverviewActivity(candidates, employers) {
     const candList = document.getElementById('recentCandidatesList');
     const empList = document.getElementById('recentEmployersList');
 
     if (candList) {
-        if (candidates.length === 0) {
-            candList.innerHTML = `<div style="text-align: center; padding: 20px; color: var(--text-muted);">No candidate submissions yet. New web submissions or imported CSV rows will appear here!</div>`;
-        } else {
-            candList.innerHTML = candidates.slice(0, 5).map(c => `
-                <div class="activity-item">
-                    <div>
-                        <strong>${c.name}</strong>
-                        <div style="font-size: 12px; color: var(--text-muted);">${c.specialty} • ${c.location}</div>
-                    </div>
-                    <span class="tag-verified">${c.stage}</span>
+        candList.innerHTML = candidates.length ? candidates.slice(0, 5).map(c => `
+            <div class="activity-item">
+                <div>
+                    <strong>${esc(c.name)}</strong>
+                    <div class="muted-small">${esc(c.specialty)} • ${esc(c.location)}</div>
                 </div>
-            `).join('');
-        }
+                <span class="tag-verified">${esc(c.stage || 'New')}</span>
+            </div>`).join('')
+            : '<div class="empty-cell">No candidate submissions yet.</div>';
     }
 
     if (empList) {
-        if (employers.length === 0) {
-            empList.innerHTML = `<div style="text-align: center; padding: 20px; color: var(--text-muted);">No employer requests yet. Hospital submissions will appear here!</div>`;
-        } else {
-            empList.innerHTML = employers.slice(0, 5).map(e => `
-                <div class="activity-item">
-                    <div>
-                        <strong>${e.hospitalName}</strong>
-                        <div style="font-size: 12px; color: var(--text-muted);">${e.roleRequired} (${e.count} Seats)</div>
-                    </div>
-                    <span class="${e.placementType.includes('Payroll') ? 'tag-payroll' : 'tag-verified'}">${e.placementType}</span>
+        empList.innerHTML = employers.length ? employers.slice(0, 5).map(e => `
+            <div class="activity-item">
+                <div>
+                    <strong>${esc(e.hospitalName)}</strong>
+                    <div class="muted-small">${esc(e.roleRequired)} (${esc(e.count)} positions)</div>
                 </div>
-            `).join('');
-        }
+                <span class="${String(e.placementType).includes('Payroll') ? 'tag-payroll' : 'tag-verified'}">${esc(e.placementType)}</span>
+            </div>`).join('')
+            : '<div class="empty-cell">No employer requests yet.</div>';
     }
 }
 
-// Render Candidate Table
 function renderCandidateTable(candidates) {
     const tbody = document.getElementById('candidateTableBody');
     if (!tbody) return;
-
-    if (candidates.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 30px; color: var(--text-muted);">No candidates found. Click "📤 Import CSV" or submit candidate profiles on the website.</td></tr>`;
+    if (!candidates.length) {
+        tbody.innerHTML = emptyRow(9, 'No candidates found.');
         return;
     }
-
-    tbody.innerHTML = candidates.map(c => `
+    tbody.innerHTML = candidates.map(c => {
+        const resume = safeUrl(c.resumeUrl);
+        const wa = waLink(c.phone, `Hi ${c.name}, this is Oxiv HR Services regarding your placement.`);
+        const stage = STAGES.includes(c.stage) ? c.stage : 'New';
+        return `
         <tr>
-            <td>${c.timestamp}</td>
-            <td><strong>${c.name}</strong></td>
+            <td>${esc(c.timestamp)}</td>
+            <td><strong>${esc(c.name)}</strong>${c.source ? `<div class="muted-small">${esc(c.source)}</div>` : ''}</td>
             <td>
-                <div>📞 <a href="tel:${c.phone}" style="color: inherit;">${c.phone}</a></div>
-                <div style="font-size: 11px; color: var(--text-muted);">${c.email}</div>
+                <div>📞 <a href="tel:${esc(digits(c.phone))}">${esc(c.phone)}</a></div>
+                <div class="muted-small">${esc(c.email)}</div>
             </td>
-            <td><span class="tag-verified">${c.specialty}</span></td>
-            <td>${c.experience} Yrs • ${c.location}</td>
-            <td><code>${c.councilReg}</code></td>
+            <td><span class="tag-verified">${esc(c.specialty)}</span></td>
+            <td>${esc(c.experience)} yrs${c.location ? ' • ' + esc(c.location) : ''}</td>
+            <td><code>${esc(c.councilReg)}</code></td>
+            <td>${resume ? `<a href="${esc(resume)}" target="_blank" rel="noopener">📄 View</a>` : '—'}</td>
             <td>
-                <select onchange="updateCandidateStage('${c.id}', this.value)" style="background: var(--bg-dark); color: #fff; border: 1px solid var(--border-color); padding: 4px 8px; border-radius: 4px;">
-                    <option value="Screened" ${c.stage === 'Screened' ? 'selected' : ''}>Sourced / Screened</option>
-                    <option value="Shortlisted" ${c.stage === 'Shortlisted' ? 'selected' : ''}>Client Shortlisted</option>
-                    <option value="Interview Scheduled" ${c.stage === 'Interview Scheduled' ? 'selected' : ''}>Interview Scheduled</option>
-                    <option value="Selected" ${c.stage === 'Selected' ? 'selected' : ''}>Selected</option>
-                    <option value="Joined" ${c.stage === 'Joined' ? 'selected' : ''}>Joined</option>
+                <select class="stage-select" data-row="${esc(c._row)}" aria-label="Pipeline stage for ${esc(c.name)}">
+                    ${STAGES.map(s => `<option value="${s}" ${s === stage ? 'selected' : ''}>${s}</option>`).join('')}
                 </select>
             </td>
-            <td>
-                <a href="https://wa.me/91${c.phone}?text=Hi%20${encodeURIComponent(c.name)},%20this%20is%20Oxiv%20HR%20Services%20regarding%20your%20placement." target="_blank" class="btn-wa">💬 WhatsApp</a>
-            </td>
-        </tr>
-    `).join('');
+            <td>${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn-wa">💬 WhatsApp</a>` : ''}</td>
+        </tr>`;
+    }).join('');
 }
 
-// Render Employer Table
 function renderEmployerTable(employers) {
     const tbody = document.getElementById('employerTableBody');
     if (!tbody) return;
-
-    if (employers.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 30px; color: var(--text-muted);">No employer requests recorded yet.</td></tr>`;
+    if (!employers.length) {
+        tbody.innerHTML = emptyRow(9, 'No employer requests recorded yet.');
         return;
     }
-
-    tbody.innerHTML = employers.map(e => `
+    tbody.innerHTML = employers.map(e => {
+        const wa = waLink(e.phone, `Hi ${e.contactPerson}, this is Oxiv HR regarding your ${e.roleRequired} requirement.`);
+        return `
         <tr>
-            <td>${e.timestamp}</td>
-            <td>
-                <span class="${e.placementType.includes('Payroll') ? 'tag-payroll' : 'tag-verified'}">${e.placementType}</span>
-            </td>
-            <td><strong>${e.hospitalName}</strong></td>
-            <td>${e.contactPerson}</td>
-            <td>📞 <a href="tel:${e.phone}" style="color: inherit;">${e.phone}</a></td>
-            <td><strong>${e.roleRequired}</strong></td>
-            <td><span class="badge-count count-cyan">${e.count}</span></td>
-            <td style="font-size: 12px; max-width: 200px;">${e.notes}</td>
-            <td>
-                <a href="https://wa.me/91${e.phone}?text=Hi%20${encodeURIComponent(e.contactPerson)},%20this%20is%20Oxiv%20HR%20regarding%20your%20${encodeURIComponent(e.roleRequired)}%20requirement." target="_blank" class="btn-wa">💬 Chat</a>
-            </td>
-        </tr>
-    `).join('');
+            <td>${esc(e.timestamp)}</td>
+            <td><span class="${String(e.placementType).includes('Payroll') ? 'tag-payroll' : 'tag-verified'}">${esc(e.placementType)}</span></td>
+            <td><strong>${esc(e.hospitalName)}</strong></td>
+            <td>${esc(e.contactPerson)}${e.email ? `<div class="muted-small">${esc(e.email)}</div>` : ''}</td>
+            <td>📞 <a href="tel:${esc(digits(e.phone))}">${esc(e.phone)}</a></td>
+            <td><strong>${esc(e.roleRequired)}</strong></td>
+            <td><span class="badge-count count-cyan">${esc(e.count)}</span></td>
+            <td class="notes-cell">${esc(e.notes)}</td>
+            <td>${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn-wa">💬 Chat</a>` : ''}</td>
+        </tr>`;
+    }).join('');
 }
 
-// CSV File Upload Import Handler
-function initCsvImport() {
-    const fileInput = document.getElementById('csvFileInput');
-    if (fileInput) {
-        fileInput.addEventListener('change', (e) => {
-            const file = e.target.files[0];
-            if (!file) return;
+function renderContactTable(contacts) {
+    const tbody = document.getElementById('contactTableBody');
+    if (!tbody) return;
+    if (!contacts.length) {
+        tbody.innerHTML = emptyRow(5, 'No contact messages yet.');
+        return;
+    }
+    tbody.innerHTML = contacts.map(c => {
+        const wa = waLink(c.phone, `Hi ${c.name}, this is Oxiv HR Services replying to your message.`);
+        return `
+        <tr>
+            <td>${esc(c.timestamp)}</td>
+            <td><strong>${esc(c.name)}</strong></td>
+            <td>
+                <div>📞 <a href="tel:${esc(digits(c.phone))}">${esc(c.phone)}</a></div>
+                <div class="muted-small">${esc(c.email)}</div>
+            </td>
+            <td class="notes-cell">${esc(c.message)}</td>
+            <td>${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn-wa">💬 Reply</a>` : ''}</td>
+        </tr>`;
+    }).join('');
+}
 
-            const reader = new FileReader();
-            reader.onload = function(evt) {
-                const text = evt.target.result;
-                parseAndImportCsv(text);
-            };
-            reader.readAsText(file);
+function renderEmployeeAccountsTable(employees) {
+    const tbody = document.getElementById('employeeTableBody');
+    if (!tbody) return;
+    if (!employees.length) {
+        tbody.innerHTML = emptyRow(6, 'No recruiter accounts yet. Click "Add New Employee Account".');
+        return;
+    }
+    tbody.innerHTML = employees.map(emp => `
+        <tr>
+            <td><code>${esc(emp.empId)}</code></td>
+            <td><strong>${esc(emp.name)}</strong></td>
+            <td>${esc(emp.role)}</td>
+            <td>📞 ${esc(emp.phone)}</td>
+            <td><span class="tag-verified">${esc(emp.status)}</span></td>
+            <td><button type="button" class="btn btn-outline btn-sm btn-danger" data-delete-employee="${esc(emp.empId)}">Delete</button></td>
+        </tr>`).join('');
+}
+
+function renderRecruiterAuditTable(employees, worklogs, interviews) {
+    const tbody = document.getElementById('recruiterAuditTableBody');
+    if (!tbody) return;
+    if (!employees.length) {
+        tbody.innerHTML = emptyRow(6, 'No recruiter accounts yet.');
+        return;
+    }
+    tbody.innerHTML = employees.map(emp => {
+        const work = worklogs.find(l => String(l.empId) === String(emp.empId)) ||
+            { callsMade: 0, callsConnected: 0, notes: 'No log submitted today yet', updatedAt: 'Inactive' };
+        const shortlisted = interviews.filter(s => String(s.shortlistedBy || '').includes(`(${emp.empId})`)).length;
+        return `
+        <tr>
+            <td><strong>${esc(emp.name)}</strong><br><span class="muted-small">${esc(emp.empId)} • ${esc(emp.role)}</span></td>
+            <td><strong class="calls-value">${esc(work.callsMade)}</strong> calls</td>
+            <td><strong>${esc(work.callsConnected)}</strong> spoke</td>
+            <td><span class="badge-count count-cyan">${shortlisted} candidates</span></td>
+            <td class="notes-cell">${esc(work.notes)}</td>
+            <td><span class="tag-verified">${esc(work.updatedAt)}</span></td>
+        </tr>`;
+    }).join('');
+}
+
+function renderTomorrowInterviewsTable(interviews) {
+    const tbody = document.getElementById('tomorrowInterviewsTableBody');
+    if (!tbody) return;
+    if (!interviews.length) {
+        tbody.innerHTML = emptyRow(7, 'No candidates shortlisted for interviews yet.');
+        return;
+    }
+    tbody.innerHTML = interviews.map(item => {
+        const wa = waLink(item.candPhone, `Hi ${item.candName}, your interview at ${item.clinic} is scheduled for ${item.time}.`);
+        return `
+        <tr>
+            <td><strong>${esc(item.candName)}</strong></td>
+            <td>📞 <a href="tel:${esc(digits(item.candPhone))}">${esc(item.candPhone)}</a></td>
+            <td><span class="tag-verified">${esc(item.role)}</span></td>
+            <td><strong>${esc(item.clinic)}</strong></td>
+            <td>⏰ ${esc(item.time)}</td>
+            <td>${esc(item.shortlistedBy)}</td>
+            <td class="action-cell">
+                ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn-wa">💬 Send Venue</a>` : ''}
+                <button type="button" class="btn btn-outline btn-sm btn-danger" data-delete-interview="${esc(item.id)}">Remove</button>
+            </td>
+        </tr>`;
+    }).join('');
+}
+
+/* -------------------------------------------------------- navigation -- */
+
+function initSidebarMenu() {
+    document.querySelectorAll('.menu-item').forEach(item => {
+        item.addEventListener('click', e => {
+            e.preventDefault();
+            switchTab(item.dataset.tab);
         });
-    }
+    });
+    document.getElementById('syncSheetBtn')?.addEventListener('click', e => loadData(e.currentTarget));
 }
 
-function parseAndImportCsv(csvText) {
-    const lines = csvText.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-    if (lines.length < 2) {
-        showAdminToast('Invalid CSV file or empty file.');
-        return;
-    }
-
-    let importedCount = 0;
-    let localHistory = JSON.parse(localStorage.getItem('oxiv_submissions') || '[]');
-
-    for (let i = 1; i < lines.length; i++) {
-        const cols = lines[i].split(',').map(c => c.replace(/^"|"$/g, '').trim());
-        if (cols.length >= 2) {
-            const candidate = {
-                type: 'candidate',
-                timestamp: cols[0] || new Date().toISOString().substring(0, 10),
-                name: cols[1] || cols[0] || 'Imported Candidate',
-                phone: cols[2] || cols[1] || '',
-                email: cols[3] || '',
-                specialty: cols[4] || 'BDS Dental Surgeon',
-                experience: cols[5] || '1',
-                location: cols[6] || 'Hyderabad',
-                councilReg: cols[7] || 'N/A',
-                bio: cols[8] || 'CSV Import'
-            };
-            localHistory.push(candidate);
-            importedCount++;
-        }
-    }
-
-    localStorage.setItem('oxiv_submissions', JSON.stringify(localHistory));
-    renderAllData();
-    showAdminToast(`Successfully imported ${importedCount} candidate rows!`);
+function switchTab(targetTab) {
+    document.querySelectorAll('.menu-item').forEach(m => m.classList.toggle('active', m.dataset.tab === targetTab));
+    document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `tab-${targetTab}`));
+    const titles = {
+        'overview': 'Dashboard Overview',
+        'candidates': 'Candidate Submissions',
+        'employers': 'Employer Staffing Requests',
+        'contacts': 'Contact Messages',
+        'employees': 'Recruiter Team Accounts',
+        'recruiter-audit': "Today's Recruiter Work Audit",
+        'recruiter-workspace': 'My Daily Recruiter Workspace',
+        'tomorrow-interviews': 'Scheduled Interviews',
+        'export': 'Import & Export'
+    };
+    setText('pageTitle', titles[targetTab] || 'Staff Portal');
 }
 
-// Filter Engine
+/* ------------------------------------------------------------ filters -- */
+
+function applyCandidateFilter() {
+    const query = (document.getElementById('candidateSearchInput')?.value || '').toLowerCase();
+    const specialty = document.getElementById('candidateSpecialtyFilter')?.value || 'all';
+    renderCandidateTable(DATA.candidates.filter(c => {
+        const hay = `${c.name} ${c.phone} ${c.location} ${c.specialty}`.toLowerCase();
+        return (!query || hay.includes(query)) && (specialty === 'all' || String(c.specialty).trim() === specialty);
+    }));
+}
+
+function applyEmployerFilter() {
+    const query = (document.getElementById('employerSearchInput')?.value || '').toLowerCase();
+    const model = document.getElementById('employerModelFilter')?.value || 'all';
+    renderEmployerTable(DATA.employers.filter(e => {
+        const hay = `${e.hospitalName} ${e.contactPerson} ${e.phone} ${e.roleRequired}`.toLowerCase();
+        return (!query || hay.includes(query)) && (model === 'all' || e.placementType === model);
+    }));
+}
+
 function initFilters() {
-    const candSearch = document.getElementById('candidateSearchInput');
-    const candFilter = document.getElementById('candidateSpecialtyFilter');
-    const empSearch = document.getElementById('employerSearchInput');
-    const empFilter = document.getElementById('employerModelFilter');
+    document.getElementById('candidateSearchInput')?.addEventListener('input', applyCandidateFilter);
+    document.getElementById('candidateSpecialtyFilter')?.addEventListener('change', applyCandidateFilter);
+    document.getElementById('employerSearchInput')?.addEventListener('input', applyEmployerFilter);
+    document.getElementById('employerModelFilter')?.addEventListener('change', applyEmployerFilter);
 
-    if (candSearch || candFilter) {
-        const filterCand = () => {
-            const query = candSearch.value.toLowerCase();
-            const specialty = candFilter.value;
-            let data = getCandidateData().filter(c => {
-                const matchesSearch = c.name.toLowerCase().includes(query) || c.phone.includes(query) || c.location.toLowerCase().includes(query);
-                const matchesSpec = (specialty === 'all') || (c.specialty === specialty);
-                return matchesSearch && matchesSpec;
-            });
-            renderCandidateTable(data);
-        };
-        if (candSearch) candSearch.addEventListener('input', filterCand);
-        if (candFilter) candFilter.addEventListener('change', filterCand);
-    }
-
-    if (empSearch || empFilter) {
-        const filterEmp = () => {
-            const query = empSearch.value.toLowerCase();
-            const model = empFilter.value;
-            let data = getEmployerData().filter(e => {
-                const matchesSearch = e.hospitalName.toLowerCase().includes(query) || e.contactPerson.toLowerCase().includes(query) || e.phone.includes(query);
-                const matchesModel = (model === 'all') || (e.placementType === model);
-                return matchesSearch && matchesModel;
-            });
-            renderEmployerTable(data);
-        };
-        if (empSearch) empSearch.addEventListener('input', filterEmp);
-        if (empFilter) empFilter.addEventListener('change', filterEmp);
-    }
-
-    // CSV Exports
-    document.getElementById('exportCandidatesCsvBtn')?.addEventListener('click', () => exportToCSV(getCandidateData(), 'Oxiv_Candidates.csv'));
-    document.getElementById('exportEmployersCsvBtn')?.addEventListener('click', () => exportToCSV(getEmployerData(), 'Oxiv_Employer_Requests.csv'));
-    document.getElementById('downloadAllCsvBtn')?.addEventListener('click', () => exportToCSV([...getCandidateData(), ...getEmployerData()], 'Oxiv_Master_Data.csv'));
-
-    // Manual Sheet Sync Button
-    document.getElementById('syncSheetBtn')?.addEventListener('click', () => {
-        fetchGoogleSheetData();
+    document.getElementById('exportCandidatesCsvBtn')?.addEventListener('click', () => exportToCSV(DATA.candidates, 'Oxiv_Candidates.csv'));
+    document.getElementById('exportEmployersCsvBtn')?.addEventListener('click', () => exportToCSV(DATA.employers, 'Oxiv_Employer_Requests.csv'));
+    document.getElementById('downloadAllCsvBtn')?.addEventListener('click', () => {
+        exportToCSV(DATA.candidates, 'Oxiv_Candidates.csv');
+        exportToCSV(DATA.employers, 'Oxiv_Employer_Requests.csv');
     });
 
-    // Clear Data Button
-    document.getElementById('clearDataBtn')?.addEventListener('click', () => {
-        if (confirm('Clear all local submission data?')) {
-            localStorage.removeItem('oxiv_submissions');
-            REMOTE_CANDIDATES = [];
-            REMOTE_EMPLOYERS = [];
-            renderAllData();
-            showAdminToast('All local data cleared!');
+    // Pipeline stage changes are saved to the sheet.
+    document.addEventListener('change', async e => {
+        const select = e.target.closest('.stage-select');
+        if (!select) return;
+        select.disabled = true;
+        try {
+            await api('updateStage', { row: Number(select.dataset.row), stage: select.value });
+            const cand = DATA.candidates.find(c => String(c._row) === select.dataset.row);
+            if (cand) cand.stage = select.value;
+            showAdminToast(`Stage updated to "${select.value}"`);
+        } catch (err) {
+            showAdminToast(err.message, true);
+        } finally {
+            select.disabled = false;
         }
     });
 
-    document.getElementById('clearCandidateTableBtn')?.addEventListener('click', () => {
-        if (confirm('Clear candidate table data?')) {
-            localStorage.removeItem('oxiv_submissions');
-            REMOTE_CANDIDATES = [];
-            renderAllData();
-            showAdminToast('Candidate data cleared!');
+    document.addEventListener('click', async e => {
+        const delEmp = e.target.closest('[data-delete-employee]');
+        if (delEmp) {
+            const empId = delEmp.dataset.deleteEmployee;
+            if (!confirm(`Delete recruiter account ${empId}? They will lose access immediately.`)) return;
+            await busy(delEmp, async () => {
+                await api('deleteEmployee', { empId });
+                showAdminToast(`Account ${empId} deleted.`);
+                await loadData();
+            });
+            return;
+        }
+        const delInt = e.target.closest('[data-delete-interview]');
+        if (delInt) {
+            if (!confirm('Remove this interview from the list?')) return;
+            await busy(delInt, async () => {
+                await api('deleteInterview', { id: delInt.dataset.deleteInterview });
+                showAdminToast('Interview removed.');
+                await loadData();
+            });
         }
     });
 }
 
-function updateCandidateStage(id, stage) {
-    showAdminToast(`Updated candidate stage to "${stage}"`);
+/* ------------------------------------------------- employee accounts -- */
+
+function initEmployeeAccountManager() {
+    const modal = document.getElementById('addEmployeeModal');
+    const form = document.getElementById('createEmployeeForm');
+
+    document.getElementById('openAddEmployeeModalBtn')?.addEventListener('click', () => modal.classList.remove('hidden'));
+    document.getElementById('closeAddEmployeeModal')?.addEventListener('click', () => modal.classList.add('hidden'));
+    modal?.addEventListener('click', e => { if (e.target === modal) modal.classList.add('hidden'); });
+
+    form?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const payload = {
+            empId: document.getElementById('newEmpId').value.trim().toUpperCase(),
+            name: document.getElementById('newEmpName').value.trim(),
+            role: document.getElementById('newEmpRole').value.trim(),
+            phone: document.getElementById('newEmpPhone').value.trim(),
+            password: document.getElementById('newEmpPassword').value
+        };
+        await busy(e.submitter, async () => {
+            await api('addEmployee', payload);
+            showAdminToast(`Created recruiter account for ${payload.name} (${payload.empId})`);
+            form.reset();
+            modal.classList.add('hidden');
+            await loadData();
+        });
+    });
 }
 
-// CSV Export Helper
-function exportToCSV(arrData, filename) {
-    if (!arrData || !arrData.length) {
-        showAdminToast('No data available to export.');
+/* -------------------------------------------------- recruiter forms -- */
+
+function initRecruiterWorkspaceForms() {
+    const callForm = document.getElementById('dailyCallLogForm');
+    callForm?.addEventListener('submit', async e => {
+        e.preventDefault();
+        await busy(e.submitter, async () => {
+            await api('logCalls', {
+                callsMade: document.getElementById('logCallsMade').value,
+                callsConnected: document.getElementById('logCallsConnected').value,
+                notes: document.getElementById('logShiftNotes').value.trim()
+            });
+            showAdminToast("Today's call log saved.");
+            await loadData();
+        });
+    });
+
+    const shortlistForm = document.getElementById('addTomorrowShortlistForm');
+    shortlistForm?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const payload = {
+            candName: document.getElementById('shortCandName').value.trim(),
+            candPhone: document.getElementById('shortCandPhone').value.trim(),
+            role: document.getElementById('shortCandRole').value.trim(),
+            clinic: document.getElementById('shortTargetClinic').value.trim(),
+            time: document.getElementById('shortInterviewTime').value.trim()
+        };
+        await busy(e.submitter, async () => {
+            await api('addInterview', payload);
+            showAdminToast(`Shortlisted ${payload.candName} for an interview at ${payload.clinic}.`);
+            shortlistForm.reset();
+            await loadData();
+        });
+    });
+}
+
+/* ------------------------------------------------------ CSV import/export -- */
+
+function initCsvImport() {
+    const input = document.getElementById('csvFileInput');
+    input?.addEventListener('change', () => {
+        const file = input.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => importCsv(String(reader.result));
+        reader.readAsText(file);
+        input.value = '';
+    });
+}
+
+function parseCsv(text) {
+    const rows = [];
+    let row = [], field = '', quoted = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quoted) {
+            if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
+            else if (ch === '"') quoted = false;
+            else field += ch;
+        } else if (ch === '"') quoted = true;
+        else if (ch === ',') { row.push(field); field = ''; }
+        else if (ch === '\n' || ch === '\r') {
+            if (ch === '\r' && text[i + 1] === '\n') i++;
+            row.push(field); rows.push(row); row = []; field = '';
+        } else field += ch;
+    }
+    if (field || row.length) { row.push(field); rows.push(row); }
+    return rows.filter(r => r.some(c => c.trim()));
+}
+
+async function importCsv(text) {
+    const rows = parseCsv(text);
+    if (rows.length < 2) {
+        showAdminToast('The CSV file is empty or invalid.', true);
         return;
     }
-    const headers = Object.keys(arrData[0]).join(',');
-    const rows = arrData.map(obj => Object.values(obj).map(val => `"${val}"`).join(','));
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers, ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const fields = ['timestamp', 'name', 'phone', 'email', 'specialty', 'experience', 'location', 'councilReg', 'bio'];
+    const records = rows.slice(1).map(cols => {
+        const rec = {};
+        fields.forEach((f, i) => { rec[f] = (cols[i] || '').trim(); });
+        return rec;
+    }).filter(r => r.name);
+    await busy(null, async () => {
+        const res = await api('importCandidates', { rows: records });
+        showAdminToast(`Imported ${res.imported} candidates into the Google Sheet.`);
+        await loadData();
+    });
+}
+
+function exportToCSV(rows, filename) {
+    if (!rows || !rows.length) {
+        showAdminToast('No data available to export.', true);
+        return;
+    }
+    const headers = [...new Set(rows.flatMap(r => Object.keys(r)))].filter(h => h !== '_row');
+    const cell = v => {
+        let s = String(v == null ? '' : v);
+        if (/^[=+\-@]/.test(s)) s = "'" + s; // keep Excel from running formulas
+        return `"${s.replace(/"/g, '""')}"`;
+    };
+    const csv = [headers.join(','), ...rows.map(r => headers.map(h => cell(r[h])).join(','))].join('\r\n');
+    const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', filename);
+    link.href = url;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function showAdminToast(msg) {
+/* ------------------------------------------------------------- toast -- */
+
+function showAdminToast(msg, isError) {
     const container = document.getElementById('adminToastContainer');
     if (!container) return;
     const toast = document.createElement('div');
-    toast.className = 'toast';
+    toast.className = isError ? 'toast toast-error' : 'toast';
+    toast.setAttribute('role', isError ? 'alert' : 'status');
     toast.textContent = msg;
     container.appendChild(toast);
-    setTimeout(() => toast.remove(), 3000);
+    setTimeout(() => toast.remove(), isError ? 6000 : 3000);
 }
