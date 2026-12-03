@@ -1,9 +1,10 @@
-'use strict';
+// Shared helpers. Platform-neutral: runs on Node.js and on Cloudflare Workers.
 
-class HttpError extends Error {
-  constructor(status, message) {
+export class HttpError extends Error {
+  constructor(status, message, extra) {
     super(message);
     this.status = status;
+    this.extra = extra; // extra fields added to the JSON error body
   }
 }
 
@@ -12,7 +13,7 @@ const DATETIME_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Normalise an Indian phone number to its 10 digits where possible. */
-function normPhone(v) {
+export function normPhone(v) {
   if (v == null) return v;
   let d = String(v).replace(/\D/g, '');
   if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
@@ -25,7 +26,7 @@ function normPhone(v) {
  * spec: { field: { type, required, max, values, min } }
  * With partial=true (PATCH), missing fields are skipped instead of required.
  */
-function clean(body, spec, { partial = false } = {}) {
+export function clean(body, spec, { partial = false } = {}) {
   body = body || {};
   const out = {};
   for (const [key, rule] of Object.entries(spec)) {
@@ -94,42 +95,87 @@ function clean(body, spec, { partial = false } = {}) {
   return out;
 }
 
-function audit(db, userId, action, entity, entityId, details) {
-  db.prepare('INSERT INTO audit_log (user_id, action, entity, entity_id, details) VALUES (?, ?, ?, ?, ?)')
-    .run(userId ?? null, action, entity ?? null, entityId ?? null, details == null ? null : JSON.stringify(details));
+// ---- Database helpers -------------------------------------------------------
+// The database object (see src/node/sqlite.js and src/cloudflare.js) is async:
+//   get(sql, ...params), all(sql, ...params), run(sql, ...params) -> { lastId, changes },
+//   batch([stmt, ...]) runs statements atomically (all or nothing).
+// Multi-step writes are built as statement lists and sent as one batch. A later
+// statement refers to a row inserted earlier in the same batch with lastId(table).
+
+/** A fragment of SQL used as a value, e.g. raw("datetime('now')"). */
+export class Raw {
+  constructor(sql) { this.sql = sql; }
+}
+export const raw = (sql) => new Raw(sql);
+/** The id of the row most recently inserted into `table` (valid inside a batch). */
+export const lastId = (table) => raw(`(SELECT MAX(id) FROM ${table})`);
+export const NOW = raw("datetime('now')");
+
+export const stmt = (sql, ...params) => ({ sql, params });
+
+function placeholders(values) {
+  const params = [];
+  const sql = values.map((v) => {
+    if (v instanceof Raw) return v.sql;
+    params.push(v === undefined ? null : v);
+    return '?';
+  });
+  return { sql, params };
 }
 
-/** Build "INSERT INTO t (a,b) VALUES (?,?)" from a cleaned object. */
-function insert(db, table, obj) {
+export function insertStmt(table, obj) {
   const keys = Object.keys(obj);
-  const sql = `INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`;
-  return Number(db.prepare(sql).run(...keys.map((k) => obj[k])).lastInsertRowid);
+  const { sql, params } = placeholders(keys.map((k) => obj[k]));
+  return stmt(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${sql.join(', ')})`, ...params);
 }
 
-/** Build an UPDATE from a cleaned object. Returns number of changed rows. */
-function update(db, table, id, obj, { touch = false } = {}) {
+export function updateStmt(table, id, obj, { touch = false } = {}) {
   const keys = Object.keys(obj);
-  if (!keys.length && !touch) return 0;
-  const sets = keys.map((k) => `${k} = ?`);
+  const { sql, params } = placeholders(keys.map((k) => obj[k]));
+  const sets = keys.map((k, i) => `${k} = ${sql[i]}`);
   if (touch) sets.push("updated_at = datetime('now')");
-  const sql = `UPDATE ${table} SET ${sets.join(', ')} WHERE id = ?`;
-  return Number(db.prepare(sql).run(...keys.map((k) => obj[k]), id).changes);
+  if (!sets.length) return null;
+  const idPh = placeholders([id]);
+  return stmt(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = ${idPh.sql[0]}`, ...params, ...idPh.params);
 }
 
-function mustGet(db, sql, ...params) {
-  const row = db.prepare(sql).get(...params);
+export function auditStmt(userId, action, entity, entityId, details) {
+  return insertStmt('audit_log', {
+    user_id: userId ?? null, action, entity: entity ?? null, entity_id: entityId ?? null,
+    details: details == null ? null : JSON.stringify(details),
+  });
+}
+
+/** Run a list of statements atomically. Null entries are skipped. */
+export const batch = (db, list) => db.batch(list.filter(Boolean));
+
+export const audit = (db, ...args) => db.batch([auditStmt(...args)]);
+
+export async function insert(db, table, obj) {
+  const s = insertStmt(table, obj);
+  return (await db.run(s.sql, ...s.params)).lastId;
+}
+
+export async function update(db, table, id, obj, opts) {
+  const s = updateStmt(table, id, obj, opts);
+  if (!s) return 0;
+  return (await db.run(s.sql, ...s.params)).changes;
+}
+
+export async function mustGet(db, sql, ...params) {
+  const row = await db.get(sql, ...params);
   if (!row) throw new HttpError(404, 'Not found');
   return row;
 }
 
-function intParam(v) {
+export function intParam(v) {
   const n = Number(v);
   if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'Invalid id');
   return n;
 }
 
 /** Minimal RFC-4180 CSV parser. */
-function parseCsv(text) {
+export function parseCsv(text) {
   const rows = [];
   let row = [];
   let field = '';
@@ -155,7 +201,7 @@ function parseCsv(text) {
   return rows;
 }
 
-function toCsv(rows, columns) {
+export function toCsv(rows, columns) {
   const esc = (v) => {
     if (v == null) return '';
     let s = String(v);
@@ -171,15 +217,13 @@ function toCsv(rows, columns) {
 // Business dates are in India Standard Time. SQL timestamps are stored in UTC;
 // use date(col, '+330 minutes') in queries to get the IST date.
 const IST_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
-const today = () => IST_FMT.format(new Date());
-function addDays(dateStr, days) {
+export const today = () => IST_FMT.format(new Date());
+export function addDays(dateStr, days) {
   const d = new Date(dateStr + 'T00:00:00Z');
   d.setUTCDate(d.getUTCDate() + Number(days || 0));
   return d.toISOString().slice(0, 10);
 }
-const round2 = (n) => Math.round(n * 100) / 100;
+export const round2 = (n) => Math.round(n * 100) / 100;
 
-module.exports = {
-  HttpError, clean, audit, insert, update, mustGet, intParam, normPhone,
-  parseCsv, toCsv, today, addDays, round2,
-};
+export const randomHex = (bytes = 8) => [...crypto.getRandomValues(new Uint8Array(bytes))]
+  .map((b) => b.toString(16).padStart(2, '0')).join('');

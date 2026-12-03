@@ -31,11 +31,10 @@ It replaces the old `admin.html` portal, whose data lived in each person's brows
 
 ## Run it on your computer
 
-Needs **Node.js 22.13 or newer**.
+Needs **Node.js 22.13 or newer**. There is nothing to install: the app has no third-party packages.
 
 ```bash
 cd crm
-npm install
 npm start
 ```
 
@@ -52,45 +51,77 @@ The demo users (password `OxivDemo2026`) are `director@demo.oxivhr.com` (admin),
 
 Run the tests with `npm test`.
 
-## Put it online
+## Put it online with Cloudflare Pages (free, recommended)
 
-GitHub Pages only hosts static websites, so this app needs a small server. The recommended option is a **DigitalOcean server in Bangalore** (Ubuntu 24.04, $6/month), with weekly backups switched on.
+This works the same way as the website: the code stays in GitHub, Cloudflare publishes it, and every push updates the app. The data is kept in **Cloudflare D1**, a free database.
+
+**1. Create the database.** In the Cloudflare dashboard, open **Storage & databases → D1 SQL database → Create database**. Name it `oxiv-workspace` and, under location, choose **Asia-Pacific**.
+
+**2. Create the Pages project.** Open **Workers & Pages → Create → Pages → Connect to Git**, pick the `udayk2111/oxiv` repository, and fill in:
+
+| Setting | Value |
+|---|---|
+| Project name | `oxiv-workspace` |
+| Production branch | the branch with this app (`claude/cool-johnson-fy89ue`, or `main` once it is merged) |
+| Framework preset | None |
+| Build command | *(leave empty)* |
+| Build output directory | `public` |
+| Root directory (under *Advanced*) | `crm` |
+| Environment variables | `ADMIN_EMAIL` = your email, `ADMIN_PASSWORD` = a strong password (click **Encrypt**) |
+
+Click **Save and Deploy**.
+
+**3. Connect the database.** In the project, open **Settings → Bindings → Add → D1 database**. Set the variable name to `DB` and choose `oxiv-workspace`. Then open **Deployments**, and on the latest deployment choose **⋯ → Retry deployment** so the setting takes effect.
+
+**4. Add your address.** Open **Custom domains → Set up a custom domain** and enter, for example, `app.oxiv.in`. Because the domain is already on Cloudflare, the DNS record is added for you and HTTPS is automatic.
+
+**5. Sign in** at https://app.oxiv.in with `ADMIN_EMAIL` and `ADMIN_PASSWORD`, then change the password under **My account**. That variable is only used while there are no users, so you can delete it afterwards. Open **Settings** in the app to enter the company GSTIN, address, bank details and invoice prefixes.
+
+Good to know:
+
+- **Free plan limits:** 100,000 API requests a day, and D1 allows 5 GB of data, 5 million rows read and 100,000 rows written a day. That is far more than a recruitment team uses.
+- **Resumes** are stored in the D1 database (up to 8 MB each). If you later add an **R2** bucket bound as `RESUMES`, new resumes go there instead.
+- **Backups:** D1 can restore the database to any minute in the last 7 days (**Time Travel**, 30 days on the paid plan). For a copy you keep yourself, run `npx wrangler d1 export oxiv-workspace --remote --output oxiv-backup.sql`.
+- **Data location:** D1 stores data in the region you choose (Asia-Pacific), not necessarily in India. Check that this fits your client agreements and the DPDP Act.
+- **Preview deployments:** pushes to other branches create preview copies. They have no database unless you also bind `DB` for *Preview*; you can switch them off under **Settings → Builds → Branch control**.
+- Don't add a `wrangler.toml` file to the project: it would replace the settings made in the dashboard.
+
+To try the Cloudflare version on your computer, run `npm run cf:dev` (downloads Cloudflare's `wrangler` tool) and open http://localhost:8788.
+
+## Or run it on your own server
+
+The same code also runs on any server with Node.js. For example, a **DigitalOcean server in Bangalore** (Ubuntu 24.04, $6/month), which keeps the data in India:
 
 1. Create the server. Then, at your domain provider, add an **A record** named `app` that points to the server's IP address.
 2. Open the server's console and run:
    ```bash
    curl -fsSLO https://raw.githubusercontent.com/udayk2111/oxiv/claude/cool-johnson-fy89ue/crm/deploy/setup.sh
-   bash setup.sh app.oxivhr.com you@example.com
+   bash setup.sh app.oxiv.in you@example.com
    ```
    This installs Node.js 22, Caddy (automatic HTTPS), the app as a service that starts on boot, a firewall, and a daily database backup. At the end it prints the address and the first admin password.
 3. To install a newer version later, run `oxiv-update` on the server. It backs up the database first.
 
-The data lives in `/var/lib/oxiv`, the settings in `/etc/oxiv/oxiv.env`, and `journalctl -u oxiv` shows the log.
-
-Docker also works (`docker build -t oxiv-workspace .`, with a persistent volume at `/data`), but the Docker image hasn't been tested yet.
-
-Whichever you use, **it must be served over HTTPS in production**, because login cookies are marked secure.
+The data lives in `/var/lib/oxiv`, the settings in `/etc/oxiv/oxiv.env`, and `journalctl -u oxiv` shows the log. Docker also works (`docker build -t oxiv-workspace .`, with a persistent volume at `/data`), but the Docker image hasn't been tested yet. On a server, the app must be served over HTTPS, because login cookies are marked secure.
 
 ### Settings (environment variables)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` | `3000` | Port to listen on |
-| `HOST` | all interfaces | Set to `127.0.0.1` behind a reverse proxy |
-| `DATA_DIR` | `crm/data` | Where the database and resumes are stored. **Must be on persistent storage** |
-| `NODE_ENV` | – | Set to `production` online (secure cookies, trusts one reverse proxy) |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@oxivhr.com` / random | Initial admin account, used only on the very first start |
-| `PUBLIC_ORIGINS` | `https://oxivhr.com,https://www.oxivhr.com` | Websites allowed to send forms to the public API |
-| `TRUST_PROXY` | `1` in production | Express trust-proxy setting, so lockouts use the real visitor IP |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@oxivhr.com` / random (Node) | First admin account, used only while there are no users. On Cloudflare both are required |
+| `PUBLIC_ORIGINS` | `https://oxiv.in`, `https://www.oxiv.in`, `https://oxivhr.com`, `https://www.oxivhr.com` | Websites allowed to send forms to the public API (comma-separated) |
+| `PASSWORD_ITERATIONS` | 20,000 on Cloudflare, 100,000 on Node | Password hashing strength (PBKDF2). Cloudflare's free plan limits processing time per request, which is why its default is lower |
+| `PORT` | `3000` | Node only: port to listen on |
+| `HOST` | all interfaces | Node only: set to `127.0.0.1` behind a reverse proxy |
+| `DATA_DIR` | `crm/data` | Node only: where the database and resumes are stored. **Must be on persistent storage** |
+| `NODE_ENV` | – | Node only: set to `production` online (secure cookies, trusts one reverse proxy) |
+| `TRUST_PROXY` | `1` in production | Node only: number of reverse proxies in front of the app, so lockouts use the real visitor IP |
 
-After the first sign-in, open **Settings** to enter the company GSTIN, address, bank details and the number prefixes for GST and regular invoices. These are printed on invoices.
+## Connect the website
 
-## Connect the website (oxivhr.com)
-
-In the website's `app.js`, set:
+In the website's `app.js`, set the app's address:
 
 ```js
-const CRM_API_BASE = 'https://app.oxivhr.com';
+const CRM_API_BASE = 'https://app.oxiv.in';
 ```
 
 Then:
@@ -100,9 +131,9 @@ Then:
 - The job board shows live openings marked as public.
 - The application tracker shows real status, looked up by phone number.
 
-While `CRM_API_BASE` is empty, the website keeps working exactly as before. The Google Sheet webhook keeps working either way.
+While `CRM_API_BASE` is empty, the website keeps working exactly as before. The Google Sheet webhook keeps working either way. If the website is on a domain not in `PUBLIC_ORIGINS`, add it there.
 
-## Backups
+## Backups on your own server
 
 Everything lives in `DATA_DIR`: the `oxiv.db` database and the `resumes/` folder.
 
@@ -110,7 +141,7 @@ Everything lives in `DATA_DIR`: the `oxiv.db` database and the `resumes/` folder
 npm run backup   # safe while the server is running; keeps the last 30 copies in crm/backups/
 ```
 
-Schedule it daily, for example with cron: `15 2 * * * cd /opt/oxiv/crm && npm run backup`. Copy the backups and the `resumes/` folder off the server too.
+The setup script schedules this daily. Copy the backups and the `resumes/` folder off the server too. (On Cloudflare, see *Backups* above.)
 
 ## Moving over from the Google Sheet
 

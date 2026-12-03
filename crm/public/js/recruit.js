@@ -341,16 +341,61 @@ function importCsv() {
       <div id="imp-res"></div>`,
     footer: html`<button class="btn primary" data-go>Import</button>`,
   });
-  $('[data-go]', m.el).onclick = async () => {
+  $('[data-go]', m.el).onclick = async (ev) => {
     const file = $('[name=file]', m.el).files[0];
     if (!file) return toast('Choose a CSV file first', 'error');
+    const btn = ev.currentTarget;
+    const out = $('#imp-res', m.el);
+    const rows = parseCsv(await file.text());
+    if (rows.length < 2) return toast('The file needs a header row and at least one data row', 'error');
+    // Send the file in parts, so each request stays small and fast
+    const total = { created: 0, updated: 0, skipped: 0, errors: [] };
+    const PART = 200;
+    btn.disabled = true;
     try {
-      const r = await POST('/candidates/import', { csv: await file.text(), update_existing: $('[name=upd]', m.el).checked });
-      $('#imp-res', m.el).innerHTML = String(html`<div class="card"><b>${r.created}</b> created · <b>${r.updated}</b> updated · <b>${r.skipped}</b> skipped
-        ${r.errors.length ? html`<ul class="small red">${r.errors.map((e) => html`<li>${e}</li>`)}</ul>` : ''}</div>`);
+      for (let i = 1; i < rows.length; i += PART) {
+        out.textContent = `Importing rows ${i + 1}–${Math.min(i + PART, rows.length)} of ${rows.length}…`;
+        const r = await POST('/candidates/import', { rows: [rows[0], ...rows.slice(i, i + PART)], first_row: i + 1, update_existing: $('[name=upd]', m.el).checked });
+        total.created += r.created; total.updated += r.updated; total.skipped += r.skipped;
+        total.errors.push(...r.errors);
+      }
       toast('Import finished');
-    } catch (e) { fail(e); }
+    } catch (e) {
+      total.errors.unshift(`Stopped: ${e.message}`);
+      fail(e);
+    } finally {
+      btn.disabled = false;
+    }
+    out.innerHTML = String(html`<div class="card"><b>${total.created}</b> created · <b>${total.updated}</b> updated · <b>${total.skipped}</b> skipped
+      ${total.errors.length ? html`<ul class="small red">${total.errors.slice(0, 100).map((e) => html`<li>${e}</li>`)}</ul>` : ''}</div>`);
   };
+}
+
+/** Minimal RFC-4180 CSV parser (quoted fields may contain commas and line breaks). */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  text = String(text).replace(/^\uFEFF/, '');
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; } else inQuotes = false;
+      } else field += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      if (row.some((f) => f.trim() !== '')) rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  row.push(field);
+  if (row.some((f) => f.trim() !== '')) rows.push(row);
+  return rows;
 }
 
 async function candidatePage(view, { id }) {

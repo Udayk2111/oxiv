@@ -3,3 +3,5 @@ data
 backups
 test
 *.md
+.wrangler
+functions

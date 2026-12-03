@@ -1,22 +1,19 @@
-'use strict';
 // Loads realistic demo data through the real API so every business rule applies.
-// Usage: npm run seed:demo            (refuses if the database already has clients)
-//        npm run seed:demo -- --force
-const path = require('node:path');
-const { openDb } = require('../src/db');
-const { createApp } = require('../src/app');
-const { hashPassword } = require('../src/auth');
-const { today, addDays } = require('../src/util');
+// Usage (your computer):   npm run seed:demo            (refuses if the database already has clients)
+//                          npm run seed:demo -- --force
+// Against a running app:   BASE_URL=https://... ADMIN_EMAIL=... ADMIN_PASSWORD=... npm run seed:demo
+//   (creates the demo users with the admin account, then loads the data). Don't do this on the real system.
+import path from 'node:path';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { openSqlite } from '../src/node/sqlite.js';
+import { ensureReady } from '../src/setup.js';
+import { hashPassword } from '../src/auth.js';
+import { today, addDays } from '../src/util.js';
 
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEMO_PASSWORD = 'OxivDemo2026';
-const dataDir = path.resolve(process.env.DATA_DIR || path.join(__dirname, '..', 'data'));
-const db = openDb(path.join(dataDir, 'oxiv.db'));
-
-if (db.prepare('SELECT 1 FROM clients LIMIT 1').get() && !process.argv.includes('--force')) {
-  console.error('Database already has data. Re-run with --force to add demo data anyway.');
-  process.exit(1);
-}
-
 const demoUsers = [
   ['Director (Demo)', 'director@demo.oxivhr.com', 'admin', 'Director'],
   ['Kavya Sri', 'kavya@demo.oxivhr.com', 'recruiter', 'Senior Dental Recruiter'],
@@ -24,27 +21,68 @@ const demoUsers = [
   ['Anil Kumar', 'anil@demo.oxivhr.com', 'sales', 'Business Development Manager'],
   ['Meena Iyer', 'meena@demo.oxivhr.com', 'finance', 'Accounts'],
 ];
-const pw = hashPassword(DEMO_PASSWORD);
-for (const [name, email, role, title] of demoUsers) {
-  db.prepare('INSERT OR IGNORE INTO users (name, email, role, title, password_hash) VALUES (?, ?, ?, ?, ?)').run(name, email, role, title, pw);
-}
-const uid = (email) => db.prepare('SELECT id FROM users WHERE email = ?').get(email).id;
+const force = process.argv.includes('--force');
+let base;
 
-async function main() {
-  const server = await new Promise((r) => { const s = createApp(db, { dataDir, publicOrigins: [] }).listen(0, () => r(s)); });
-  const base = `http://127.0.0.1:${server.address().port}/api`;
-  const as = async (email) => {
-    const res = await fetch(base + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Oxiv-Request': '1' }, body: JSON.stringify({ email, password: DEMO_PASSWORD }) });
-    const cookie = res.headers.get('set-cookie').split(';')[0];
-    const call = async (method, url, body) => {
-      const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', 'X-Oxiv-Request': '1', Cookie: cookie }, body: body && JSON.stringify(body) });
-      const data = await r.json();
-      if (!r.ok) throw new Error(`${method} ${url}: ${data.error}`);
-      return data;
-    };
-    return { post: (u, b) => call('POST', u, b), patch: (u, b) => call('PATCH', u, b), put: (u, b) => call('PUT', u, b) };
+async function signIn(email, password) {
+  const res = await fetch(base + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Oxiv-Request': '1' }, body: JSON.stringify({ email, password }) });
+  if (!res.ok) throw new Error(`Sign-in as ${email} failed: ${(await res.json()).error}`);
+  const cookie = res.headers.get('set-cookie').split(';')[0];
+  const call = async (method, url, body) => {
+    const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', 'X-Oxiv-Request': '1', Cookie: cookie }, body: body && JSON.stringify(body) });
+    const data = await r.json();
+    if (!r.ok) throw Object.assign(new Error(`${method} ${url}: ${data.error}`), { status: r.status });
+    return data;
   };
+  return { get: (u) => call('GET', u), post: (u, b) => call('POST', u, b), patch: (u, b) => call('PATCH', u, b), put: (u, b) => call('PUT', u, b) };
+}
+const as = (email) => signIn(email, DEMO_PASSWORD);
 
+/** Local mode: add the demo users straight into the database, then start the app on a spare port. */
+async function startLocal() {
+  const dataDir = path.resolve(process.env.DATA_DIR || path.join(root, 'data'));
+  const db = openSqlite(path.join(dataDir, 'oxiv.db'));
+  await ensureReady(db, {});
+  if ((await db.get('SELECT 1 FROM clients LIMIT 1')) && !force) {
+    console.error('Database already has data. Re-run with --force to add demo data anyway.');
+    process.exit(1);
+  }
+  const pw = await hashPassword(DEMO_PASSWORD, { passwordIterations: 100000 });
+  for (const [name, email, role, title] of demoUsers) {
+    await db.run('INSERT OR IGNORE INTO users (name, email, role, title, password_hash) VALUES (?, ?, ?, ?, ?)', name, email, role, title, pw);
+  }
+  db.close();
+  const port = await new Promise((resolve) => { const s = net.createServer().listen(0, () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], {
+    cwd: root, env: { ...process.env, DATA_DIR: dataDir, PORT: String(port), HOST: '127.0.0.1' }, stdio: 'ignore',
+  });
+  base = `http://127.0.0.1:${port}/api`;
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(`http://127.0.0.1:${port}/healthz`)).ok) return child; } catch { /* starting */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  child.kill();
+  throw new Error('The app did not start');
+}
+
+/** Remote mode: create the demo users through the API with the admin account. */
+async function prepareRemote() {
+  base = process.env.BASE_URL.replace(/\/$/, '') + '/api';
+  const admin = await signIn(process.env.ADMIN_EMAIL, process.env.ADMIN_PASSWORD);
+  if ((await admin.get('/clients')).length && !force) {
+    console.error('The app already has data. Re-run with --force to add demo data anyway.');
+    process.exit(1);
+  }
+  for (const [name, email, role, title] of demoUsers) {
+    try {
+      await admin.post('/users', { name, email, role, title, password: DEMO_PASSWORD });
+    } catch (e) {
+      if (e.status !== 409) throw e;
+    }
+  }
+}
+
+async function seed() {
   const sales = await as('anil@demo.oxivhr.com');
   const kavya = await as('kavya@demo.oxivhr.com');
   const rohan = await as('rohan@demo.oxivhr.com');
@@ -77,6 +115,8 @@ async function main() {
   await sales.patch(`/deals/${won.id}`, { stage: 'won' });
 
   // Jobs
+  const users = await admin.get('/users');
+  const uid = (email) => users.find((u) => u.email === email).id;
   const K = uid('kavya@demo.oxivhr.com');
   const R = uid('rohan@demo.oxivhr.com');
   const job = async (o) => (await sales.post('/jobs', o)).id;
@@ -128,16 +168,24 @@ async function main() {
   await rohan.put('/calls', { calls_made: 72, connected: 41, interested: 12, notes: 'ICU nurse drive – Miyapur & Kondapur' });
 
   // Finance: invoice the joined ICU nurse
-  const pl = db.prepare("SELECT id FROM placements WHERE status = 'joined' LIMIT 1").get();
+  const pl = (await fin.get('/placements?status=joined'))[0];
   const inv = await fin.post(`/placements/${pl.id}/invoice`, {});
   await fin.patch(`/invoices/${inv.id}`, { status: 'sent' });
   await fin.post('/invoices', { client_id: clients['Sunrise Multispeciality'], issue_date: addDays(today(), -45), items: [{ description: 'Recruitment fee – Staff Nurse (Oct)', amount: 30000 }] })
     .then((r) => fin.patch(`/invoices/${r.id}`, { status: 'sent' }));
   await fin.post('/invoices', { client_id: clients['Galaxy Dental'], type: 'regular', items: [{ description: 'Candidate background verification charges', amount: 6000 }], notes: 'GST not applicable.' });
 
-  server.close();
   console.log('\nDemo data loaded. Sign in with any of these (password: ' + DEMO_PASSWORD + '):');
   for (const [name, email, role] of demoUsers) console.log(`  ${role.padEnd(10)} ${email.padEnd(30)} ${name}`);
+}
+
+async function main() {
+  const child = process.env.BASE_URL ? await prepareRemote() : await startLocal();
+  try {
+    await seed();
+  } finally {
+    child?.kill();
+  }
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

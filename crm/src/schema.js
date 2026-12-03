@@ -1,6 +1,5 @@
--- Oxiv Recruitment & Sales Workflow - database schema (SQLite)
-
-CREATE TABLE IF NOT EXISTS users (
+// Database schema (SQLite / Cloudflare D1). Every statement is safe to re-run.
+export const SCHEMA = `CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY,
   name          TEXT NOT NULL,
   email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -255,3 +254,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity, entity_id);
+
+-- Uploaded files (resumes) when there is no file system, e.g. on Cloudflare.
+-- Large files are split into chunks, because a database row is limited to about 2 MB.
+CREATE TABLE IF NOT EXISTS files (
+  key   TEXT NOT NULL,
+  seq   INTEGER NOT NULL,
+  data  BLOB NOT NULL,
+  PRIMARY KEY (key, seq)
+);
+`;

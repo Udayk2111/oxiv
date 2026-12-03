@@ -1,8 +1,9 @@
 {
   "name": "oxiv-workspace",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Oxiv HR recruitment and sales workflow system",
+  "type": "module",
   "main": "server.js",
   "engines": {
     "node": ">=22.13"
@@ -11,10 +12,8 @@
     "start": "node --disable-warning=ExperimentalWarning server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "cf:dev": "npx --yes wrangler@4.164.0 pages dev public --d1 DB --port 8788",
     "seed:demo": "node --disable-warning=ExperimentalWarning scripts/seed-demo.js",
     "backup": "node --disable-warning=ExperimentalWarning scripts/backup.js"
-  },
-  "dependencies": {
-    "express": "4.22.3"
   }
 }

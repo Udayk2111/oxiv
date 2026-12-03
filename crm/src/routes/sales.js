@@ -1,10 +1,9 @@
-'use strict';
 // Clients, contacts, deals (sales pipeline), activities & follow-up tasks
-const express = require('express');
-const A = require('../auth');
-const C = require('../constants');
-const { tx } = require('../db');
-const { HttpError, clean, audit, insert, update, mustGet, intParam } = require('../util');
+import * as A from '../auth.js';
+import * as C from '../constants.js';
+import {
+  HttpError, clean, audit, auditStmt, insert, insertStmt, update, updateStmt, mustGet, intParam, batch, stmt, lastId,
+} from '../util.js';
 
 const clientSpec = {
   name: { type: 'string', required: true, label: 'Client name' },
@@ -60,195 +59,212 @@ const activitySpec = {
 const ENTITY_PERM = { deal: 'deals', client: 'clients', candidate: 'candidates', job: 'jobs', application: 'pipeline' };
 const ENTITY_TABLE = { deal: 'deals', client: 'clients', candidate: 'candidates', job: 'jobs', application: 'applications' };
 
-module.exports = function salesRoutes(db) {
-  const r = express.Router();
 
-  const checkUser = (id) => {
-    if (id != null && !db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) throw new HttpError(400, 'Unknown user');
-  };
-  const checkClient = (id) => {
-    if (id != null && !db.prepare('SELECT 1 FROM clients WHERE id = ?').get(id)) throw new HttpError(400, 'Unknown client');
-  };
+async function checkUser(db, id) {
+  if (id != null && !(await db.get('SELECT 1 FROM users WHERE id = ?', id))) throw new HttpError(400, 'Unknown user');
+}
+async function checkClient(db, id) {
+  if (id != null && !(await db.get('SELECT 1 FROM clients WHERE id = ?', id))) throw new HttpError(400, 'Unknown client');
+}
 
+/**
+ * Statements that run when a deal is won: link it to a client account, creating the
+ * account (and its first contact) when the organisation is new.
+ * dealId may be a number or lastId('deals') when the deal is created in the same batch.
+ * Returns { stmts, clientId } — clientId is null when the client is created by the batch
+ * (its id is then the lastId of the statement at index `createdAt`).
+ */
+async function wonStatements(db, deal, dealId, userId) {
+  if (deal.client_id) {
+    return { stmts: [stmt("UPDATE clients SET status = 'active' WHERE id = ? AND status = 'prospect'", deal.client_id)], clientId: deal.client_id };
+  }
+  const existing = await db.get('SELECT id FROM clients WHERE name = ? COLLATE NOCASE', deal.org_name);
+  if (existing) return { stmts: [updateStmt('deals', dealId, { client_id: existing.id })], clientId: existing.id };
+  const newClient = lastId('clients');
+  return {
+    clientId: null,
+    stmts: [
+      insertStmt('clients', { name: deal.org_name, city: deal.city ?? null, status: 'active', owner_id: deal.owner_id ?? userId }),
+      deal.contact_name
+        ? insertStmt('contacts', { client_id: newClient, name: deal.contact_name, phone: deal.phone ?? null, email: deal.email ?? null })
+        : null,
+      updateStmt('deals', dealId, { client_id: newClient }),
+      auditStmt(userId, 'create', 'client', newClient, { from_deal: typeof dealId === 'number' ? dealId : 'new' }),
+    ],
+  };
+}
+
+export default function salesRoutes(r) {
   // ---------------- Clients ----------------
-  r.get('/clients', A.requirePerm('clients:read'), (req, res) => {
+  r.get('/clients', A.requirePerm('clients:read'), (c) => {
     const where = [];
     const params = [];
-    if (req.query.q) {
+    if (c.query.q) {
       where.push('(c.name LIKE ? OR c.city LIKE ? OR c.gstin LIKE ?)');
-      const q = `%${req.query.q}%`;
+      const q = `%${c.query.q}%`;
       params.push(q, q, q);
     }
-    if (req.query.status) { where.push('c.status = ?'); params.push(String(req.query.status)); }
-    res.json(db.prepare(`
+    if (c.query.status) { where.push('c.status = ?'); params.push(String(c.query.status)); }
+    return c.db.all(`
       SELECT c.*, u.name AS owner_name,
         (SELECT COUNT(*) FROM jobs j WHERE j.client_id = c.id AND j.status = 'open') AS open_jobs,
         (SELECT COALESCE(SUM(total),0) FROM invoices i WHERE i.client_id = c.id AND i.status IN ('sent','draft')) AS outstanding
       FROM clients c LEFT JOIN users u ON u.id = c.owner_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-      ORDER BY c.name LIMIT 500`).all(...params));
+      ORDER BY c.name LIMIT 500`, ...params);
   });
 
-  r.get('/clients/:id', A.requirePerm('clients:read'), (req, res) => {
-    const id = intParam(req.params.id);
-    const client = mustGet(db, `SELECT c.*, u.name AS owner_name FROM clients c LEFT JOIN users u ON u.id = c.owner_id WHERE c.id = ?`, id);
-    client.contacts = db.prepare('SELECT * FROM contacts WHERE client_id = ? ORDER BY name').all(id);
-    client.jobs = db.prepare(`SELECT j.*, (SELECT COUNT(*) FROM applications a WHERE a.job_id = j.id) AS applicants,
+  r.get('/clients/:id', A.requirePerm('clients:read'), async (c) => {
+    const { db } = c;
+    const id = intParam(c.params.id);
+    const client = await mustGet(db, `SELECT c.*, u.name AS owner_name FROM clients c LEFT JOIN users u ON u.id = c.owner_id WHERE c.id = ?`, id);
+    client.contacts = await db.all('SELECT * FROM contacts WHERE client_id = ? ORDER BY name', id);
+    client.jobs = await db.all(`SELECT j.*, (SELECT COUNT(*) FROM applications a WHERE a.job_id = j.id) AS applicants,
       (SELECT COUNT(*) FROM applications a WHERE a.job_id = j.id AND a.stage = 'joined') AS joined
-      FROM jobs j WHERE client_id = ? ORDER BY j.created_at DESC`).all(id);
-    client.deals = db.prepare('SELECT id, title, stage, value, expected_close FROM deals WHERE client_id = ? ORDER BY created_at DESC').all(id);
-    client.invoices = A.can(req.user.role, 'invoices:read')
-      ? db.prepare('SELECT id, number, type, issue_date, due_date, total, status FROM invoices WHERE client_id = ? ORDER BY issue_date DESC').all(id)
+      FROM jobs j WHERE client_id = ? ORDER BY j.created_at DESC`, id);
+    client.deals = await db.all('SELECT id, title, stage, value, expected_close FROM deals WHERE client_id = ? ORDER BY created_at DESC', id);
+    client.invoices = A.can(c.user.role, 'invoices:read')
+      ? await db.all('SELECT id, number, type, issue_date, due_date, total, status FROM invoices WHERE client_id = ? ORDER BY issue_date DESC', id)
       : [];
-    res.json(client);
+    return client;
   });
 
-  r.post('/clients', A.requirePerm('clients:write'), (req, res) => {
-    const data = clean(req.body, clientSpec);
-    checkUser(data.owner_id);
-    if (data.owner_id == null) data.owner_id = req.user.id;
-    const dupe = db.prepare('SELECT id FROM clients WHERE name = ? COLLATE NOCASE AND COALESCE(city,\'\') = COALESCE(?,\'\') COLLATE NOCASE').get(data.name, data.city ?? null);
+  r.post('/clients', A.requirePerm('clients:write'), async (c) => {
+    const { db } = c;
+    const data = clean(c.body, clientSpec);
+    await checkUser(db, data.owner_id);
+    if (data.owner_id == null) data.owner_id = c.user.id;
+    const dupe = await db.get("SELECT id FROM clients WHERE name = ? COLLATE NOCASE AND COALESCE(city,'') = COALESCE(?,'') COLLATE NOCASE", data.name, data.city ?? null);
     if (dupe) throw new HttpError(409, 'A client with this name and city already exists');
-    const id = insert(db, 'clients', data);
-    audit(db, req.user.id, 'create', 'client', id, { name: data.name });
-    res.status(201).json({ id });
+    const [res] = await batch(db, [insertStmt('clients', data), auditStmt(c.user.id, 'create', 'client', lastId('clients'), { name: data.name })]);
+    c.status = 201;
+    return { id: res.lastId };
   });
 
-  r.patch('/clients/:id', A.requirePerm('clients:write'), (req, res) => {
-    const id = intParam(req.params.id);
-    mustGet(db, 'SELECT id FROM clients WHERE id = ?', id);
-    const data = clean(req.body, clientSpec, { partial: true });
-    checkUser(data.owner_id);
-    update(db, 'clients', id, data);
-    audit(db, req.user.id, 'update', 'client', id, data);
-    res.json({ ok: true });
+  r.patch('/clients/:id', A.requirePerm('clients:write'), async (c) => {
+    const { db } = c;
+    const id = intParam(c.params.id);
+    await mustGet(db, 'SELECT id FROM clients WHERE id = ?', id);
+    const data = clean(c.body, clientSpec, { partial: true });
+    await checkUser(db, data.owner_id);
+    await batch(db, [updateStmt('clients', id, data), auditStmt(c.user.id, 'update', 'client', id, data)]);
+    return { ok: true };
   });
 
-  r.post('/clients/:id/contacts', A.requirePerm('clients:write'), (req, res) => {
-    const clientId = intParam(req.params.id);
-    mustGet(db, 'SELECT id FROM clients WHERE id = ?', clientId);
-    const id = insert(db, 'contacts', { ...clean(req.body, contactSpec), client_id: clientId });
-    res.status(201).json({ id });
+  r.post('/clients/:id/contacts', A.requirePerm('clients:write'), async (c) => {
+    const clientId = intParam(c.params.id);
+    await mustGet(c.db, 'SELECT id FROM clients WHERE id = ?', clientId);
+    const id = await insert(c.db, 'contacts', { ...clean(c.body, contactSpec), client_id: clientId });
+    c.status = 201;
+    return { id };
   });
 
-  r.patch('/contacts/:id', A.requirePerm('clients:write'), (req, res) => {
-    const id = intParam(req.params.id);
-    mustGet(db, 'SELECT id FROM contacts WHERE id = ?', id);
-    update(db, 'contacts', id, clean(req.body, contactSpec, { partial: true }));
-    res.json({ ok: true });
+  r.patch('/contacts/:id', A.requirePerm('clients:write'), async (c) => {
+    const id = intParam(c.params.id);
+    await mustGet(c.db, 'SELECT id FROM contacts WHERE id = ?', id);
+    await update(c.db, 'contacts', id, clean(c.body, contactSpec, { partial: true }));
+    return { ok: true };
   });
 
-  r.delete('/contacts/:id', A.requirePerm('clients:write'), (req, res) => {
-    db.prepare('DELETE FROM contacts WHERE id = ?').run(intParam(req.params.id));
-    res.json({ ok: true });
+  r.delete('/contacts/:id', A.requirePerm('clients:write'), async (c) => {
+    await c.db.run('DELETE FROM contacts WHERE id = ?', intParam(c.params.id));
+    return { ok: true };
   });
 
   // ---------------- Deals ----------------
-  r.get('/deals', A.requirePerm('deals:read'), (req, res) => {
+  r.get('/deals', A.requirePerm('deals:read'), (c) => {
     const where = [];
     const params = [];
-    if (req.query.stage) { where.push('d.stage = ?'); params.push(String(req.query.stage)); }
-    if (req.query.owner_id) { where.push('d.owner_id = ?'); params.push(intParam(req.query.owner_id)); }
-    if (req.query.mine === '1') { where.push('d.owner_id = ?'); params.push(req.user.id); }
-    if (req.query.q) {
+    if (c.query.stage) { where.push('d.stage = ?'); params.push(String(c.query.stage)); }
+    if (c.query.owner_id) { where.push('d.owner_id = ?'); params.push(intParam(c.query.owner_id)); }
+    if (c.query.mine === '1') { where.push('d.owner_id = ?'); params.push(c.user.id); }
+    if (c.query.q) {
       where.push('(d.title LIKE ? OR d.org_name LIKE ? OR d.contact_name LIKE ? OR d.phone LIKE ?)');
-      const q = `%${req.query.q}%`;
+      const q = `%${c.query.q}%`;
       params.push(q, q, q, q);
     }
-    res.json(db.prepare(`
+    return c.db.all(`
       SELECT d.*, u.name AS owner_name,
         (SELECT MIN(due_at) FROM activities a WHERE a.entity_type='deal' AND a.entity_id=d.id AND a.done=0 AND a.due_at IS NOT NULL) AS next_followup
       FROM deals d LEFT JOIN users u ON u.id = d.owner_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-      ORDER BY d.updated_at DESC LIMIT 1000`).all(...params));
+      ORDER BY d.updated_at DESC LIMIT 1000`, ...params);
   });
 
-  r.get('/deals/:id', A.requirePerm('deals:read'), (req, res) => {
-    const id = intParam(req.params.id);
-    const deal = mustGet(db, `SELECT d.*, u.name AS owner_name, c.name AS client_name FROM deals d
+  r.get('/deals/:id', A.requirePerm('deals:read'), async (c) => {
+    const id = intParam(c.params.id);
+    const deal = await mustGet(c.db, `SELECT d.*, u.name AS owner_name, c.name AS client_name FROM deals d
       LEFT JOIN users u ON u.id = d.owner_id LEFT JOIN clients c ON c.id = d.client_id WHERE d.id = ?`, id);
-    deal.jobs = db.prepare('SELECT id, title, status FROM jobs WHERE deal_id = ?').all(id);
-    res.json(deal);
+    deal.jobs = await c.db.all('SELECT id, title, status FROM jobs WHERE deal_id = ?', id);
+    return deal;
   });
 
-  function applyWon(deal, userId) {
-    // When a deal is won without a linked client, create the client account automatically
-    if (deal.client_id) {
-      db.prepare("UPDATE clients SET status = 'active' WHERE id = ? AND status = 'prospect'").run(deal.client_id);
-      return deal.client_id;
-    }
-    const existing = db.prepare('SELECT id FROM clients WHERE name = ? COLLATE NOCASE').get(deal.org_name);
-    let clientId = existing?.id;
-    if (!clientId) {
-      clientId = insert(db, 'clients', { name: deal.org_name, city: deal.city ?? null, status: 'active', owner_id: deal.owner_id ?? userId });
-      if (deal.contact_name) {
-        insert(db, 'contacts', { client_id: clientId, name: deal.contact_name, phone: deal.phone ?? null, email: deal.email ?? null });
-      }
-      audit(db, userId, 'create', 'client', clientId, { from_deal: deal.id });
-    }
-    db.prepare('UPDATE deals SET client_id = ? WHERE id = ?').run(clientId, deal.id);
-    return clientId;
-  }
-
-  r.post('/deals', A.requirePerm('deals:write'), (req, res) => {
-    const data = clean(req.body, dealSpec);
-    checkUser(data.owner_id);
-    checkClient(data.client_id);
-    if (data.owner_id == null) data.owner_id = req.user.id;
+  r.post('/deals', A.requirePerm('deals:write'), async (c) => {
+    const { db } = c;
+    const data = clean(c.body, dealSpec);
+    await checkUser(db, data.owner_id);
+    await checkClient(db, data.client_id);
+    if (data.owner_id == null) data.owner_id = c.user.id;
     if (data.stage === 'lost' && !data.lost_reason) throw new HttpError(400, 'Please give a reason the deal was lost');
-    const id = tx(db, () => {
-      const id = insert(db, 'deals', data);
-      if (data.stage === 'won') applyWon({ ...data, id }, req.user.id);
-      audit(db, req.user.id, 'create', 'deal', id, { title: data.title, stage: data.stage });
-      return id;
-    });
-    res.status(201).json({ id });
+    const won = data.stage === 'won' ? await wonStatements(db, data, lastId('deals'), c.user.id) : { stmts: [] };
+    const [res] = await batch(db, [
+      insertStmt('deals', data),
+      auditStmt(c.user.id, 'create', 'deal', lastId('deals'), { title: data.title, stage: data.stage }),
+      ...won.stmts,
+    ]);
+    c.status = 201;
+    return { id: res.lastId };
   });
 
-  r.patch('/deals/:id', A.requirePerm('deals:write'), (req, res) => {
-    const id = intParam(req.params.id);
-    const before = mustGet(db, 'SELECT * FROM deals WHERE id = ?', id);
-    const data = clean(req.body, dealSpec, { partial: true });
-    checkUser(data.owner_id);
-    checkClient(data.client_id);
+  r.patch('/deals/:id', A.requirePerm('deals:write'), async (c) => {
+    const { db } = c;
+    const id = intParam(c.params.id);
+    const before = await mustGet(db, 'SELECT * FROM deals WHERE id = ?', id);
+    const data = clean(c.body, dealSpec, { partial: true });
+    await checkUser(db, data.owner_id);
+    await checkClient(db, data.client_id);
     const after = { ...before, ...data };
     if (after.stage === 'lost' && !after.lost_reason) throw new HttpError(400, 'Please give a reason the deal was lost');
-    let clientId = after.client_id;
-    tx(db, () => {
-      update(db, 'deals', id, data, { touch: true });
-      if (data.stage === 'won' && before.stage !== 'won') clientId = applyWon(after, req.user.id);
-      if (data.stage && data.stage !== before.stage) {
-        insert(db, 'activities', { entity_type: 'deal', entity_id: id, user_id: req.user.id, kind: 'note',
-          body: `Stage changed: ${before.stage} → ${data.stage}${data.stage === 'lost' ? ` (${after.lost_reason})` : ''}`, done: 1 });
-      }
-      audit(db, req.user.id, 'update', 'deal', id, data);
-    });
-    res.json({ ok: true, client_id: clientId ?? null });
+    const becameWon = data.stage === 'won' && before.stage !== 'won';
+    const won = becameWon ? await wonStatements(db, after, id, c.user.id) : { stmts: [], clientId: after.client_id };
+    const list = [
+      updateStmt('deals', id, data, { touch: true }),
+      data.stage && data.stage !== before.stage
+        ? insertStmt('activities', { entity_type: 'deal', entity_id: id, user_id: c.user.id, kind: 'note', done: 1,
+          body: `Stage changed: ${before.stage} → ${data.stage}${data.stage === 'lost' ? ` (${after.lost_reason})` : ''}` })
+        : null,
+      auditStmt(c.user.id, 'update', 'deal', id, data),
+      ...won.stmts,
+    ].filter(Boolean);
+    const results = await batch(db, list);
+    let clientId = won.clientId;
+    if (clientId == null && becameWon) clientId = results[list.findIndex((s) => s.sql.startsWith('INSERT INTO clients'))]?.lastId;
+    return { ok: true, client_id: clientId ?? null };
   });
 
-  r.delete('/deals/:id', A.requirePerm('settings:write'), (req, res) => {
-    const id = intParam(req.params.id);
-    tx(db, () => {
-      db.prepare("DELETE FROM activities WHERE entity_type = 'deal' AND entity_id = ?").run(id);
-      db.prepare('DELETE FROM deals WHERE id = ?').run(id);
-      audit(db, req.user.id, 'delete', 'deal', id);
-    });
-    res.json({ ok: true });
+  r.delete('/deals/:id', A.requirePerm('settings:write'), async (c) => {
+    const id = intParam(c.params.id);
+    await batch(c.db, [
+      stmt("DELETE FROM activities WHERE entity_type = 'deal' AND entity_id = ?", id),
+      stmt('DELETE FROM deals WHERE id = ?', id),
+      auditStmt(c.user.id, 'delete', 'deal', id),
+    ]);
+    return { ok: true };
   });
 
   // ---------------- Activities & tasks ----------------
-  r.get('/activities', A.requireUser, (req, res) => {
-    const type = String(req.query.entity_type || '');
+  r.get('/activities', A.requireUser, (c) => {
+    const type = String(c.query.entity_type || '');
     if (!ENTITY_PERM[type]) throw new HttpError(400, 'Unknown entity type');
-    if (!A.can(req.user.role, `${ENTITY_PERM[type]}:read`)) throw new HttpError(403, 'You do not have permission to do this');
-    res.json(db.prepare(`SELECT a.*, u.name AS user_name FROM activities a LEFT JOIN users u ON u.id = a.user_id
-      WHERE a.entity_type = ? AND a.entity_id = ? ORDER BY a.created_at DESC, a.id DESC`).all(type, intParam(req.query.entity_id)));
+    if (!A.can(c.user.role, `${ENTITY_PERM[type]}:read`)) throw new HttpError(403, 'You do not have permission to do this');
+    return c.db.all(`SELECT a.*, u.name AS user_name FROM activities a LEFT JOIN users u ON u.id = a.user_id
+      WHERE a.entity_type = ? AND a.entity_id = ? ORDER BY a.created_at DESC, a.id DESC`, type, intParam(c.query.entity_id));
   });
 
   // Open follow-ups/tasks for the current user (or everyone, for admins with ?all=1)
-  r.get('/tasks', A.requireUser, (req, res) => {
-    const all = req.query.all === '1' && req.user.role === 'admin';
-    const rows = db.prepare(`
+  r.get('/tasks', A.requireUser, (c) => {
+    const all = c.query.all === '1' && c.user.role === 'admin';
+    return c.db.all(`
       SELECT a.*, u.name AS user_name,
         CASE a.entity_type
           WHEN 'deal' THEN (SELECT org_name FROM deals WHERE id = a.entity_id)
@@ -259,41 +275,38 @@ module.exports = function salesRoutes(db) {
         END AS entity_label
       FROM activities a LEFT JOIN users u ON u.id = a.user_id
       WHERE a.done = 0 AND a.due_at IS NOT NULL ${all ? '' : 'AND a.user_id = ?'}
-      ORDER BY a.due_at LIMIT 300`).all(...(all ? [] : [req.user.id]));
-    res.json(rows);
+      ORDER BY a.due_at LIMIT 300`, ...(all ? [] : [c.user.id]));
   });
 
-  r.post('/activities', A.requireUser, (req, res) => {
-    const data = clean(req.body, activitySpec);
-    const perm = ENTITY_PERM[data.entity_type];
+  r.post('/activities', A.requireUser, async (c) => {
+    const { db } = c;
+    const data = clean(c.body, activitySpec);
     // Anyone who can read a record may log notes/calls against it
-    if (!A.can(req.user.role, `${perm}:read`)) throw new HttpError(403, 'You do not have permission to do this');
-    mustGet(db, `SELECT id FROM ${ENTITY_TABLE[data.entity_type]} WHERE id = ?`, data.entity_id);
-    checkUser(data.user_id);
-    const assignee = data.user_id ?? req.user.id;
-    const id = insert(db, 'activities', {
-      ...data, user_id: assignee,
+    if (!A.can(c.user.role, `${ENTITY_PERM[data.entity_type]}:read`)) throw new HttpError(403, 'You do not have permission to do this');
+    await mustGet(db, `SELECT id FROM ${ENTITY_TABLE[data.entity_type]} WHERE id = ?`, data.entity_id);
+    await checkUser(db, data.user_id);
+    const id = await insert(db, 'activities', {
+      ...data, user_id: data.user_id ?? c.user.id,
       done: data.due_at ? 0 : 1, // plain notes/logged calls are "done"; items with a due date are tasks
     });
-    res.status(201).json({ id });
+    c.status = 201;
+    return { id };
   });
 
-  r.patch('/activities/:id', A.requireUser, (req, res) => {
-    const id = intParam(req.params.id);
-    const act = mustGet(db, 'SELECT * FROM activities WHERE id = ?', id);
-    if (act.user_id !== req.user.id && req.user.role !== 'admin') throw new HttpError(403, 'You can only update your own tasks');
-    const data = clean(req.body, { done: { type: 'bool' }, due_at: { type: 'datetime' }, body: { type: 'text', max: 3000 } }, { partial: true });
-    update(db, 'activities', id, data);
-    res.json({ ok: true });
+  r.patch('/activities/:id', A.requireUser, async (c) => {
+    const id = intParam(c.params.id);
+    const act = await mustGet(c.db, 'SELECT * FROM activities WHERE id = ?', id);
+    if (act.user_id !== c.user.id && c.user.role !== 'admin') throw new HttpError(403, 'You can only update your own tasks');
+    const data = clean(c.body, { done: { type: 'bool' }, due_at: { type: 'datetime' }, body: { type: 'text', max: 3000 } }, { partial: true });
+    await update(c.db, 'activities', id, data);
+    return { ok: true };
   });
 
-  r.delete('/activities/:id', A.requireUser, (req, res) => {
-    const id = intParam(req.params.id);
-    const act = mustGet(db, 'SELECT * FROM activities WHERE id = ?', id);
-    if (act.user_id !== req.user.id && req.user.role !== 'admin') throw new HttpError(403, 'You can only delete your own entries');
-    db.prepare('DELETE FROM activities WHERE id = ?').run(id);
-    res.json({ ok: true });
+  r.delete('/activities/:id', A.requireUser, async (c) => {
+    const id = intParam(c.params.id);
+    const act = await mustGet(c.db, 'SELECT * FROM activities WHERE id = ?', id);
+    if (act.user_id !== c.user.id && c.user.role !== 'admin') throw new HttpError(403, 'You can only delete your own entries');
+    await c.db.run('DELETE FROM activities WHERE id = ?', id);
+    return { ok: true };
   });
-
-  return r;
-};
+}

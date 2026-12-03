@@ -1,4 +1,3 @@
-'use strict';
 
 const ROLES = ['admin', 'sales', 'recruiter', 'finance'];
 const DEAL_STAGES = ['new', 'contacted', 'meeting', 'proposal', 'negotiation', 'won', 'lost'];
@@ -31,7 +30,7 @@ const PUBLIC_STATUS = {
   dropped: 'Application Closed',
 };
 
-module.exports = {
+export {
   ROLES, DEAL_STAGES, APP_STAGES, OPEN_APP_STAGES, JOB_STATUSES, CLIENT_TYPES, JOB_CATEGORIES,
   LEAD_SOURCES, CANDIDATE_SOURCES, ACTIVITY_KINDS, INDIAN_STATES, PUBLIC_STEP, PUBLIC_STATUS,
 };

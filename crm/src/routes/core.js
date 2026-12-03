@@ -1,142 +1,156 @@
-'use strict';
 // Auth, users, settings, audit log, metadata
-const express = require('express');
-const A = require('../auth');
-const C = require('../constants');
-const { getSettings } = require('../db');
-const { HttpError, clean, audit, insert, update, mustGet, intParam } = require('../util');
+import * as A from '../auth.js';
+import * as C from '../constants.js';
+import { getSettings } from '../setup.js';
+import { HttpError, clean, audit, auditStmt, insert, updateStmt, mustGet, intParam, batch, stmt } from '../util.js';
 
-module.exports = function coreRoutes(db, config) {
-  const r = express.Router();
+// Per-IP login attempt limit (per server process / Cloudflare isolate). The per-account
+// lockout below is stored in the database and applies everywhere.
+const loginAttempts = new Map(); // ip -> [timestamps]
+function limitLogins(ip) {
+  const now = Date.now();
+  if (loginAttempts.size > 5000) {
+    for (const [k, v] of loginAttempts) if (!v.some((t) => now - t < 15 * 6e4)) loginAttempts.delete(k);
+  }
+  const recent = (loginAttempts.get(ip) || []).filter((t) => now - t < 15 * 6e4);
+  if (recent.length >= 30) throw new HttpError(429, 'Too many login attempts. Try again later.');
+  recent.push(now);
+  loginAttempts.set(ip, recent);
+}
 
+const userSpec = {
+  name: { type: 'string', required: true, label: 'Name' },
+  email: { type: 'email', required: true, label: 'Email' },
+  phone: { type: 'phone', label: 'Phone' },
+  role: { type: 'enum', values: C.ROLES, required: true, label: 'Role' },
+  title: { type: 'string', label: 'Job title' },
+  active: { type: 'bool', default: 1 },
+};
+
+export default function coreRoutes(r) {
   // ---- Auth ----
-  const loginAttempts = new Map(); // ip -> [timestamps]
-  r.post('/auth/login', (req, res) => {
-    const now = Date.now();
-    const ip = req.ip;
-    const recent = (loginAttempts.get(ip) || []).filter((t) => now - t < 15 * 6e4);
-    if (recent.length >= 30) throw new HttpError(429, 'Too many login attempts. Try again later.');
-    recent.push(now);
-    loginAttempts.set(ip, recent);
-
-    const user = A.login(db, req.body?.email, req.body?.password);
-    const { token, expires } = A.createSession(db, user.id);
-    audit(db, user.id, 'login', 'user', user.id);
-    res.setHeader('Set-Cookie', A.sessionCookie(token, expires, config.secureCookies));
-    res.json({ ok: true });
+  r.post('/auth/login', async (c) => {
+    const { db, config } = c;
+    limitLogins(c.ip);
+    if (!(await db.get('SELECT 1 FROM users LIMIT 1'))) {
+      throw new HttpError(503, c.setup.problem || 'No admin account yet. Set ADMIN_EMAIL and ADMIN_PASSWORD, then restart.');
+    }
+    const user = await A.login(db, c.body?.email, c.body?.password, config);
+    const { token, expires } = await A.createSession(db, user.id);
+    await batch(db, [
+      stmt('DELETE FROM sessions WHERE expires_at < ?', new Date().toISOString()),
+      auditStmt(user.id, 'login', 'user', user.id),
+    ]);
+    c.setCookie(A.sessionCookie(token, expires, config.secureCookies));
+    return { ok: true };
   });
 
-  r.post('/auth/logout', (req, res) => {
-    A.destroySession(db, req.sessionToken);
-    res.setHeader('Set-Cookie', A.sessionCookie('', null, config.secureCookies));
-    res.json({ ok: true });
+  r.post('/auth/logout', async (c) => {
+    await A.destroySession(c.db, c.sessionToken);
+    c.setCookie(A.sessionCookie('', null, c.config.secureCookies));
+    return { ok: true };
   });
 
-  r.get('/auth/me', A.requireUser, (req, res) => {
-    res.json({ user: req.user, permissions: A.permissionsFor(req.user.role) });
-  });
+  r.get('/auth/me', A.requireUser, (c) => ({ user: c.user, permissions: A.permissionsFor(c.user.role) }));
 
-  r.post('/auth/password', A.requireUser, (req, res) => {
-    const { current_password, new_password } = req.body || {};
-    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
-    if (!A.verifyPassword(String(current_password || ''), row.password_hash)) throw new HttpError(400, 'Current password is incorrect');
+  r.post('/auth/password', A.requireUser, async (c) => {
+    const { db, config, user } = c;
+    const { current_password, new_password } = c.body || {};
+    const row = await db.get('SELECT password_hash FROM users WHERE id = ?', user.id);
+    if (!(await A.verifyPassword(String(current_password || ''), row.password_hash, config))) {
+      throw new HttpError(400, 'Current password is incorrect');
+    }
     A.validatePassword(new_password);
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(A.hashPassword(new_password), req.user.id);
-    // Sign out other sessions
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
-    const { token, expires } = A.createSession(db, req.user.id);
-    res.setHeader('Set-Cookie', A.sessionCookie(token, expires, config.secureCookies));
-    audit(db, req.user.id, 'password_change', 'user', req.user.id);
-    res.json({ ok: true });
+    await batch(db, [
+      stmt('UPDATE users SET password_hash = ? WHERE id = ?', await A.hashPassword(new_password, config), user.id),
+      stmt('DELETE FROM sessions WHERE user_id = ?', user.id), // sign out other sessions
+      auditStmt(user.id, 'password_change', 'user', user.id),
+    ]);
+    const { token, expires } = await A.createSession(db, user.id);
+    c.setCookie(A.sessionCookie(token, expires, config.secureCookies));
+    return { ok: true };
   });
 
   // ---- Metadata for dropdowns ----
-  r.get('/meta', A.requireUser, (_req, res) => {
-    res.json({
-      roles: C.ROLES, dealStages: C.DEAL_STAGES, appStages: C.APP_STAGES, jobStatuses: C.JOB_STATUSES,
-      clientTypes: C.CLIENT_TYPES, jobCategories: C.JOB_CATEGORIES, leadSources: C.LEAD_SOURCES,
-      candidateSources: C.CANDIDATE_SOURCES, activityKinds: C.ACTIVITY_KINDS, states: C.INDIAN_STATES,
-    });
-  });
+  r.get('/meta', A.requireUser, () => ({
+    roles: C.ROLES, dealStages: C.DEAL_STAGES, appStages: C.APP_STAGES, jobStatuses: C.JOB_STATUSES,
+    clientTypes: C.CLIENT_TYPES, jobCategories: C.JOB_CATEGORIES, leadSources: C.LEAD_SOURCES,
+    candidateSources: C.CANDIDATE_SOURCES, activityKinds: C.ACTIVITY_KINDS, states: C.INDIAN_STATES,
+  }));
 
   // ---- Users ----
-  const userSpec = {
-    name: { type: 'string', required: true, label: 'Name' },
-    email: { type: 'email', required: true, label: 'Email' },
-    phone: { type: 'phone', label: 'Phone' },
-    role: { type: 'enum', values: C.ROLES, required: true, label: 'Role' },
-    title: { type: 'string', label: 'Job title' },
-    active: { type: 'bool', default: 1 },
-  };
-
-  r.get('/users', A.requireUser, (req, res) => {
-    const admin = req.user.role === 'admin';
+  r.get('/users', A.requireUser, (c) => {
+    const admin = c.user.role === 'admin';
     const cols = admin ? 'id, name, email, phone, role, title, active, created_at' : 'id, name, role, title, active';
-    res.json(db.prepare(`SELECT ${cols} FROM users ORDER BY active DESC, name`).all());
+    return c.db.all(`SELECT ${cols} FROM users ORDER BY active DESC, name`);
   });
 
-  r.post('/users', A.requirePerm('users:write'), (req, res) => {
-    const data = clean(req.body, userSpec);
-    A.validatePassword(req.body?.password);
-    if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(data.email)) throw new HttpError(409, 'A user with this email already exists');
-    const id = insert(db, 'users', { ...data, password_hash: A.hashPassword(req.body.password) });
-    audit(db, req.user.id, 'create', 'user', id, { email: data.email, role: data.role });
-    res.status(201).json({ id });
+  r.post('/users', A.requirePerm('users:write'), async (c) => {
+    const { db } = c;
+    const data = clean(c.body, userSpec);
+    A.validatePassword(c.body?.password);
+    if (await db.get('SELECT 1 FROM users WHERE email = ?', data.email)) throw new HttpError(409, 'A user with this email already exists');
+    const id = await insert(db, 'users', { ...data, password_hash: await A.hashPassword(c.body.password, c.config) });
+    await audit(db, c.user.id, 'create', 'user', id, { email: data.email, role: data.role });
+    c.status = 201;
+    return { id };
   });
 
-  r.patch('/users/:id', A.requirePerm('users:write'), (req, res) => {
-    const id = intParam(req.params.id);
-    mustGet(db, 'SELECT id FROM users WHERE id = ?', id);
-    const data = clean(req.body, userSpec, { partial: true });
-    if (id === req.user.id && (data.active === 0 || (data.role && data.role !== 'admin'))) {
+  r.patch('/users/:id', A.requirePerm('users:write'), async (c) => {
+    const { db } = c;
+    const id = intParam(c.params.id);
+    await mustGet(db, 'SELECT id FROM users WHERE id = ?', id);
+    const data = clean(c.body, userSpec, { partial: true });
+    if (id === c.user.id && (data.active === 0 || (data.role && data.role !== 'admin'))) {
       throw new HttpError(400, 'You cannot deactivate or demote your own account');
     }
-    if (data.email) {
-      const other = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(data.email, id);
-      if (other) throw new HttpError(409, 'A user with this email already exists');
+    if (data.email && (await db.get('SELECT id FROM users WHERE email = ? AND id != ?', data.email, id))) {
+      throw new HttpError(409, 'A user with this email already exists');
     }
-    if (req.body?.password) {
-      A.validatePassword(req.body.password);
-      data.password_hash = A.hashPassword(req.body.password);
+    if (c.body?.password) {
+      A.validatePassword(c.body.password);
+      data.password_hash = await A.hashPassword(c.body.password, c.config);
       data.failed_logins = 0;
       data.locked_until = null;
     }
-    update(db, 'users', id, data);
-    if (data.active === 0 || data.password_hash) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     const logged = { ...data };
     if (logged.password_hash) { delete logged.password_hash; logged.password_reset = true; }
-    audit(db, req.user.id, 'update', 'user', id, logged);
-    res.json({ ok: true });
+    await batch(db, [
+      updateStmt('users', id, data),
+      data.active === 0 || data.password_hash ? stmt('DELETE FROM sessions WHERE user_id = ?', id) : null,
+      auditStmt(c.user.id, 'update', 'user', id, logged),
+    ]);
+    return { ok: true };
   });
 
   // ---- Settings ----
-  r.get('/settings', A.requireUser, (_req, res) => res.json(getSettings(db)));
+  r.get('/settings', A.requireUser, (c) => getSettings(c.db));
 
-  r.put('/settings', A.requirePerm('settings:write'), (req, res) => {
-    const allowed = Object.keys(getSettings(db));
-    const up = db.prepare('UPDATE settings SET value = ? WHERE key = ?');
-    for (const [k, v] of Object.entries(req.body || {})) {
-      if (!allowed.includes(k)) continue;
-      const val = v == null ? '' : String(v).slice(0, 2000);
-      up.run(val, k);
+  r.put('/settings', A.requirePerm('settings:write'), async (c) => {
+    const { db } = c;
+    const current = await getSettings(db);
+    const changes = {};
+    for (const [k, v] of Object.entries(c.body || {})) {
+      if (k in current) changes[k] = v == null ? '' : String(v).slice(0, 2000);
     }
-    const gst = Number(getSettings(db).gst_rate);
+    const gst = Number(changes.gst_rate ?? current.gst_rate);
     if (!Number.isFinite(gst) || gst < 0 || gst > 50) throw new HttpError(400, 'GST rate must be between 0 and 50');
-    audit(db, req.user.id, 'update', 'settings', null, Object.keys(req.body || {}));
-    res.json(getSettings(db));
+    await batch(db, [
+      ...Object.entries(changes).map(([k, v]) => stmt('UPDATE settings SET value = ? WHERE key = ?', v, k)),
+      auditStmt(c.user.id, 'update', 'settings', null, Object.keys(changes)),
+    ]);
+    return getSettings(db);
   });
 
   // ---- Audit log ----
-  r.get('/audit', A.requirePerm('settings:read'), (req, res) => {
+  r.get('/audit', A.requirePerm('settings:read'), (c) => {
     const params = [];
     let where = '';
-    if (req.query.entity && req.query.entity_id) {
+    if (c.query.entity && c.query.entity_id) {
       where = 'WHERE a.entity = ? AND a.entity_id = ?';
-      params.push(String(req.query.entity), intParam(req.query.entity_id));
+      params.push(String(c.query.entity), intParam(c.query.entity_id));
     }
-    res.json(db.prepare(`SELECT a.*, u.name AS user_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
-      ${where} ORDER BY a.id DESC LIMIT 300`).all(...params));
+    return c.db.all(`SELECT a.*, u.name AS user_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
+      ${where} ORDER BY a.id DESC LIMIT 300`, ...params);
   });
-
-  return r;
-};
+}

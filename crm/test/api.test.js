@@ -1,15 +1,51 @@
-'use strict';
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { openDb } = require('../src/db');
-const { createApp } = require('../src/app');
-const { hashPassword } = require('../src/auth');
-const { today, addDays } = require('../src/util');
+// API tests. They talk to the app only over HTTP, so the same tests run against:
+//   - the Node.js server (default: started here with a temporary database), and
+//   - Cloudflare's local emulator: start `npm run cf:dev` with a fresh database and
+//     ADMIN_EMAIL=admin@test.in ADMIN_PASSWORD=Passw0rd!, then run
+//     BASE_URL=http://localhost:8788 npm test
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { SCHEMA } from '../src/schema.js';
+import { today, addDays } from '../src/util.js';
 
-let server, base, db, dataDir;
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const onNode = !process.env.BASE_URL;
+let base = process.env.BASE_URL;
+let dataDir;
+const servers = [];
+
+const freePort = () => new Promise((resolve) => {
+  const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+
+/** Start server.js on a free port with the given data folder. */
+async function startNode(dir, extraEnv = {}) {
+  const port = await freePort();
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], {
+    cwd: root,
+    env: { ...process.env, DATA_DIR: dir, PORT: String(port), HOST: '127.0.0.1', NODE_ENV: 'test',
+      ADMIN_EMAIL: 'admin@test.in', ADMIN_PASSWORD: 'Passw0rd!', PASSWORD_ITERATIONS: '10000', ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  child.stdout.on('data', (d) => { log += d; });
+  child.stderr.on('data', (d) => { log += d; });
+  servers.push(child);
+  const url = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(url + '/healthz')).ok) return url; } catch { /* starting */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('Server did not start:\n' + log);
+}
 
 function client() {
   let cookie = '';
@@ -17,12 +53,12 @@ function client() {
     const res = await fetch(base + url, {
       method,
       headers: { 'Content-Type': 'application/json', 'X-Oxiv-Request': '1', ...(cookie && { Cookie: cookie }), ...headers },
-      body: body === undefined ? undefined : typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body),
+      body: body === undefined ? undefined : typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body),
     });
     const sc = res.headers.get('set-cookie');
     if (sc) cookie = sc.split(';')[0];
     const ct = res.headers.get('content-type') || '';
-    const data = ct.includes('json') ? await res.json() : await res.text();
+    const data = ct.includes('json') ? await res.json() : ct.includes('pdf') ? new Uint8Array(await res.arrayBuffer()) : await res.text();
     return { status: res.status, data, headers: res.headers };
   }
   return {
@@ -35,23 +71,39 @@ function client() {
   };
 }
 
+// Signed-in clients are reused, because the app allows 30 sign-ins per 15 minutes from one address
+const sessions = {};
+async function as(email) {
+  if (!sessions[email]) {
+    const c = client();
+    assert.equal((await c.login(email, 'Passw0rd!')).status, 200, `sign in as ${email}`);
+    sessions[email] = c;
+  }
+  return sessions[email];
+}
+
+async function userId(email) {
+  const a = await as('admin@test.in');
+  return (await a.get('/api/users')).data.find((u) => u.email === email).id;
+}
+
 test.before(async () => {
-  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxiv-test-'));
-  db = openDb(':memory:');
-  const add = db.prepare('INSERT INTO users (name, email, role, password_hash) VALUES (?, ?, ?, ?)');
-  const pw = hashPassword('Passw0rd!');
-  add.run('Admin', 'admin@test.in', 'admin', pw);
-  add.run('Sam Sales', 'sales@test.in', 'sales', pw);
-  add.run('Rita Recruiter', 'rec@test.in', 'recruiter', pw);
-  add.run('Fin Ance', 'fin@test.in', 'finance', pw);
-  const app = createApp(db, { dataDir, publicOrigins: ['https://oxivhr.com'], secureCookies: false });
-  await new Promise((r) => { server = app.listen(0, r); });
-  base = `http://127.0.0.1:${server.address().port}`;
+  if (onNode) {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxiv-test-'));
+    base = await startNode(dataDir);
+  }
+  // The first admin comes from ADMIN_EMAIL / ADMIN_PASSWORD; the other users are created through the API
+  const a = client();
+  assert.equal((await a.login('admin@test.in', 'Passw0rd!')).status, 200, 'admin bootstrap');
+  for (const [name, email, role] of [['Sam Sales', 'sales@test.in', 'sales'], ['Rita Recruiter', 'rec@test.in', 'recruiter'], ['Fin Ance', 'fin@test.in', 'finance']]) {
+    assert.equal((await a.post('/api/users', { name, email, role, password: 'Passw0rd!' })).status, 201);
+  }
+  await a.patch(`/api/users/${(await a.get('/api/auth/me')).data.user.id}`, { name: 'Admin' });
 });
 
 test.after(() => {
-  server.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  for (const s of servers) s.kill();
+  if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
 test('auth: login, me, wrong password, lockout, logout', async () => {
@@ -71,39 +123,35 @@ test('auth: login, me, wrong password, lockout, logout', async () => {
   const x = client();
   for (let i = 0; i < 5; i++) await x.login('fin@test.in', 'bad');
   assert.equal((await x.login('fin@test.in', 'Passw0rd!')).status, 429);
-  db.prepare("UPDATE users SET locked_until = NULL WHERE email = 'fin@test.in'").run();
+  // An admin password reset unlocks the account
+  const admin = await as('admin@test.in');
+  assert.equal((await admin.patch(`/api/users/${await userId('fin@test.in')}`, { password: 'Passw0rd!' })).status, 200);
+  assert.equal((await x.login('fin@test.in', 'Passw0rd!')).status, 200);
 });
 
 test('csrf header required for writes', async () => {
-  const c = client();
-  await c.login('admin@test.in', 'Passw0rd!');
+  const c = await as('admin@test.in');
   const res = await c.post('/api/clients', { name: 'X' }, { 'X-Oxiv-Request': '0' });
   assert.equal(res.status, 403);
 });
 
 test('role permissions are enforced', async () => {
-  const rec = client();
-  await rec.login('rec@test.in', 'Passw0rd!');
+  const rec = await as('rec@test.in');
   assert.equal((await rec.post('/api/deals', { title: 't', org_name: 'o' })).status, 403);
   assert.equal((await rec.get('/api/invoices')).status, 403);
   assert.equal((await rec.post('/api/users', {})).status, 403);
   assert.equal((await rec.get('/api/clients')).status, 200);
 
-  const fin = client();
-  await fin.login('fin@test.in', 'Passw0rd!');
+  const fin = await as('fin@test.in');
   assert.equal((await fin.post('/api/candidates', { name: 'a', phone: '9876543210' })).status, 403);
   assert.equal((await fin.get('/api/candidates')).status, 200);
 });
 
 test('end-to-end: lead → won → job → pipeline → interview → join → invoice → paid', async () => {
-  const sales = client();
-  await sales.login('sales@test.in', 'Passw0rd!');
-  const rec = client();
-  await rec.login('rec@test.in', 'Passw0rd!');
-  const fin = client();
-  await fin.login('fin@test.in', 'Passw0rd!');
-  const admin = client();
-  await admin.login('admin@test.in', 'Passw0rd!');
+  const sales = await as('sales@test.in');
+  const rec = await as('rec@test.in');
+  const fin = await as('fin@test.in');
+  const admin = await as('admin@test.in');
 
   // Sales: create lead and win it → client is auto-created
   const deal = await sales.post('/api/deals', { title: 'ICU nurses x5', org_name: 'Sunrise Hospital', contact_name: 'Dr Rao', phone: '+91 98480 12345', city: 'Hyderabad', value: 250000 });
@@ -120,7 +168,7 @@ test('end-to-end: lead → won → job → pipeline → interview → join → i
   await sales.patch(`/api/clients/${clientId}`, { fee_percent: 10, guarantee_days: 60, payment_terms_days: 15, state: 'Karnataka' });
 
   // Job order, assigned to recruiter
-  const recId = db.prepare("SELECT id FROM users WHERE email='rec@test.in'").get().id;
+  const recId = await userId('rec@test.in');
   const job = await sales.post('/api/jobs', { client_id: clientId, deal_id: deal.data.id, title: 'ICU Staff Nurse', openings: 1, category: 'nursing', assignee_ids: [recId] });
   assert.equal(job.status, 201);
   const mine = await rec.get('/api/jobs?mine=1');
@@ -134,13 +182,13 @@ test('end-to-end: lead → won → job → pipeline → interview → join → i
   assert.equal(dupe.data.existing_id, cand.data.id);
 
   // Resume upload / download
-  const up = await rec.put(`/api/candidates/${cand.data.id}/resume`, Buffer.from('%PDF-1.4 test'), { 'Content-Type': 'application/octet-stream', 'X-Filename': 'priya cv.pdf' });
+  const up = await rec.put(`/api/candidates/${cand.data.id}/resume`, new TextEncoder().encode('%PDF-1.4 test'), { 'Content-Type': 'application/octet-stream', 'X-Filename': 'priya cv.pdf' });
   assert.equal(up.status, 200);
-  const bad = await rec.put(`/api/candidates/${cand.data.id}/resume`, Buffer.from('x'), { 'Content-Type': 'application/octet-stream', 'X-Filename': 'evil.exe' });
+  const bad = await rec.put(`/api/candidates/${cand.data.id}/resume`, new TextEncoder().encode('x'), { 'Content-Type': 'application/octet-stream', 'X-Filename': 'evil.exe' });
   assert.equal(bad.status, 400);
   const dl = await rec.get(`/api/candidates/${cand.data.id}/resume`);
   assert.equal(dl.status, 200);
-  assert.match(dl.data, /%PDF/);
+  assert.equal(new TextDecoder().decode(dl.data), '%PDF-1.4 test');
 
   // Pipeline
   const app = await rec.post('/api/applications', { job_id: job.data.id, candidate_id: cand.data.id });
@@ -223,8 +271,7 @@ test('end-to-end: lead → won → job → pipeline → interview → join → i
 });
 
 test('activities and tasks', async () => {
-  const s = client();
-  await s.login('sales@test.in', 'Passw0rd!');
+  const s = await as('sales@test.in');
   const d = await s.post('/api/deals', { title: 'Dental chain', org_name: 'Smile Co' });
   const t = await s.post('/api/activities', { entity_type: 'deal', entity_id: d.data.id, kind: 'task', body: 'Call back', due_at: today() + 'T09:00' });
   assert.equal(t.status, 201);
@@ -232,14 +279,12 @@ test('activities and tasks', async () => {
   assert.equal(tasks.data[0].entity_label, 'Smile Co');
   await s.patch(`/api/activities/${t.data.id}`, { done: true });
   assert.equal((await s.get('/api/tasks')).data.length, 0);
-  const r = client();
-  await r.login('rec@test.in', 'Passw0rd!');
+  const r = await as('rec@test.in');
   assert.equal((await r.patch(`/api/activities/${t.data.id}`, { done: false })).status, 403);
 });
 
 test('call logs', async () => {
-  const r = client();
-  await r.login('rec@test.in', 'Passw0rd!');
+  const r = await as('rec@test.in');
   assert.equal((await r.put('/api/calls', { calls_made: 10, connected: 12 })).status, 400);
   assert.equal((await r.put('/api/calls', { calls_made: 60, connected: 30, interested: 8 })).status, 200);
   assert.equal((await r.put('/api/calls', { calls_made: 70, connected: 30, interested: 8 })).status, 200);
@@ -249,8 +294,7 @@ test('call logs', async () => {
 });
 
 test('csv import and export', async () => {
-  const a = client();
-  await a.login('admin@test.in', 'Passw0rd!');
+  const a = await as('admin@test.in');
   const csv = 'Full Name,Mobile,Email,Specialty,Experience,City\n"Dr. Kiran, MDS",9123456780,k@x.in,Endodontist,5 years,Hyderabad\nNo Phone,,,,,\nRavi,9123456781,,RMO,2,Secunderabad\n';
   const res = await a.post('/api/candidates/import', { csv });
   assert.equal(res.status, 200);
@@ -265,8 +309,7 @@ test('csv import and export', async () => {
 });
 
 test('public website endpoints', async () => {
-  const admin = client();
-  await admin.login('admin@test.in', 'Passw0rd!');
+  const admin = await as('admin@test.in');
   const cl = await admin.post('/api/clients', { name: 'Galaxy Dental', city: 'Hyderabad' });
   const job = await admin.post('/api/jobs', { client_id: cl.data.id, title: 'BDS Dentist', category: 'dental' });
   await admin.post('/api/jobs', { client_id: cl.data.id, title: 'Hidden job', is_public: false });
@@ -308,10 +351,8 @@ test('public website endpoints', async () => {
 });
 
 test('GST and regular invoices', async () => {
-  const fin = client();
-  await fin.login('fin@test.in', 'Passw0rd!');
-  const admin = client();
-  await admin.login('admin@test.in', 'Passw0rd!');
+  const fin = await as('fin@test.in');
+  const admin = await as('admin@test.in');
   const cl = await admin.post('/api/clients', { name: 'Invoice Type Clinic', state: 'Telangana' });
   const items = [{ description: 'Recruitment fee', amount: 50000 }];
 
@@ -342,27 +383,8 @@ test('GST and regular invoices', async () => {
   assert.ok(onlyRegular.data.length >= 2 && onlyRegular.data.every((i) => i.type === 'regular'));
 });
 
-test('older databases are upgraded with the invoice type column', () => {
-  const file = path.join(dataDir, 'old.db');
-  const { DatabaseSync } = require('node:sqlite');
-  const old = new DatabaseSync(file);
-  old.exec(`CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-    CREATE TABLE invoices (id INTEGER PRIMARY KEY, number TEXT NOT NULL UNIQUE, client_id INTEGER NOT NULL, placement_id INTEGER,
-      issue_date TEXT NOT NULL, due_date TEXT NOT NULL, subtotal REAL NOT NULL, cgst REAL NOT NULL DEFAULT 0, sgst REAL NOT NULL DEFAULT 0,
-      igst REAL NOT NULL DEFAULT 0, total REAL NOT NULL, status TEXT NOT NULL DEFAULT 'draft', paid_on TEXT, notes TEXT, created_at TEXT);
-    INSERT INTO clients VALUES (1, 'Old Client');
-    INSERT INTO invoices (number, client_id, issue_date, due_date, subtotal, total) VALUES ('OXIV/2026-27/0001', 1, '2026-12-01', '2026-12-31', 100, 118);`);
-  old.close();
-  const upgraded = openDb(file);
-  assert.equal(upgraded.prepare('SELECT type FROM invoices').get().type, 'gst');
-  assert.equal(upgraded.prepare("SELECT value FROM settings WHERE key = 'regular_invoice_prefix'").get().value, 'OXIV-INV');
-  upgraded.close();
-  openDb(file).close(); // re-running the upgrade is harmless
-});
-
 test('user management', async () => {
-  const a = client();
-  await a.login('admin@test.in', 'Passw0rd!');
+  const a = await as('admin@test.in');
   assert.equal((await a.post('/api/users', { name: 'New', email: 'n@test.in', role: 'recruiter', password: '123' })).status, 400);
   const u = await a.post('/api/users', { name: 'New', email: 'n@test.in', role: 'recruiter', password: 'Recruit3r!' });
   assert.equal(u.status, 201);
@@ -370,8 +392,101 @@ test('user management', async () => {
   assert.equal((await n.login('n@test.in', 'Recruit3r!')).status, 200);
   await a.patch(`/api/users/${u.data.id}`, { active: false });
   assert.equal((await n.get('/api/auth/me')).status, 401, 'deactivated user session is revoked');
-  const selfId = db.prepare("SELECT id FROM users WHERE email='admin@test.in'").get().id;
+  const selfId = (await a.get('/api/auth/me')).data.user.id;
   assert.equal((await a.patch(`/api/users/${selfId}`, { role: 'sales' })).status, 400);
   const audit = await a.get('/api/audit');
   assert.ok(audit.data.length > 0);
+});
+
+test('large resumes are stored and returned intact', async () => {
+  const r = await as('rec@test.in');
+  const cand = await r.post('/api/candidates', { name: 'Big File', phone: '9333300000' });
+  const pdf = crypto.randomBytes(3 * 1024 * 1024 + 12345);
+  pdf.set(new TextEncoder().encode('%PDF-1.7'), 0);
+  const up = await r.put(`/api/candidates/${cand.data.id}/resume`, new Uint8Array(pdf), { 'Content-Type': 'application/pdf', 'X-Filename': 'big.pdf' });
+  assert.equal(up.status, 200);
+  const dl = await r.get(`/api/candidates/${cand.data.id}/resume`);
+  assert.equal(dl.data.length, pdf.length);
+  assert.ok(Buffer.from(dl.data).equals(pdf), 'same bytes back');
+  // Replacing it works, and an oversized file is refused
+  await r.put(`/api/candidates/${cand.data.id}/resume`, new TextEncoder().encode('%PDF small'), { 'X-Filename': 'small.pdf' });
+  assert.equal((await r.get(`/api/candidates/${cand.data.id}/resume`)).data.length, 10);
+  const huge = await r.put(`/api/candidates/${cand.data.id}/resume`, new Uint8Array(9 * 1024 * 1024), { 'X-Filename': 'huge.pdf' });
+  assert.equal(huge.status, 413);
+});
+
+test('import in parts (as the web app sends it) and update existing', async () => {
+  const a = await as('admin@test.in');
+  const header = ['Name', 'Phone', 'Specialty', 'Experience'];
+  const rows = Array.from({ length: 450 }, (_, i) => [`Bulk ${i}`, String(9400000000 + i), 'Staff Nurse', String(1 + (i % 10))]);
+  rows.push(['Dup', String(9400000000), '', '']); // same phone as the first row
+  const res = await a.post('/api/candidates/import', { rows: [header, ...rows], first_row: 2 });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.created, 450);
+  assert.equal(res.data.skipped, 1);
+  assert.match(res.data.errors[0], /^Row 452: same phone/);
+  const upd = await a.post('/api/candidates/import', { rows: [header, ['Bulk Zero', '9400000000', 'ICU Nurse', '']], update_existing: true });
+  assert.equal(upd.data.updated, 1);
+  const found = (await a.get('/api/candidates?q=9400000000')).data.rows[0];
+  assert.equal(found.name, 'Bulk Zero');
+  assert.equal(found.specialty, 'ICU Nurse');
+  assert.equal(found.experience_years, 1, 'blank cells keep the existing value');
+  assert.equal((await a.post('/api/candidates/import', { rows: [header, ...rows, ...rows] })).status, 400, 'too many rows at once');
+});
+
+test('invoices raised at the same moment get different numbers', async () => {
+  const fin = await as('fin@test.in');
+  const admin = await as('admin@test.in');
+  const cl = await admin.post('/api/clients', { name: 'Parallel Clinic', state: 'Telangana' });
+  const made = await Promise.all(Array.from({ length: 8 }, () =>
+    fin.post('/api/invoices', { client_id: cl.data.id, type: 'regular', items: [{ description: 'Fee', amount: 1000 }, { description: 'Extra', amount: 1 }] })));
+  assert.ok(made.every((m) => m.status === 201));
+  const numbers = await Promise.all(made.map(async (m) => (await fin.get(`/api/invoices/${m.data.id}`)).data));
+  assert.equal(new Set(numbers.map((n) => n.number)).size, 8);
+  assert.ok(numbers.every((n) => n.items.length === 2 && n.subtotal === 1001));
+});
+
+test('a deal won with a new organisation creates the client and contact', async () => {
+  const s = await as('sales@test.in');
+  const d = await s.post('/api/deals', { title: 'Lab techs', org_name: 'Brand New Labs', contact_name: 'Ms Iyer', phone: '9555512345', stage: 'won' });
+  assert.equal(d.status, 201);
+  const deal = (await s.get(`/api/deals/${d.data.id}`)).data;
+  assert.equal(deal.client_name, 'Brand New Labs');
+  const cl = (await s.get(`/api/clients/${deal.client_id}`)).data;
+  assert.equal(cl.contacts[0].name, 'Ms Iyer');
+});
+
+test('Node: older databases are upgraded, and old passwords still work', { skip: !onNode && 'Node.js only' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxiv-old-'));
+  try {
+    // A database from version 1: no invoice type column, scrypt password hashes
+    const old = new DatabaseSync(path.join(dir, 'oxiv.db'));
+    old.exec(SCHEMA.replace(/\n\s*type\s+TEXT NOT NULL DEFAULT 'gst'[^\n]*/, ''));
+    const salt = crypto.randomBytes(16);
+    const hash = crypto.scryptSync('OldPassw0rd', salt, 64, { N: 16384, r: 8, p: 1 });
+    old.prepare("INSERT INTO users (name, email, role, password_hash) VALUES ('Old Admin', 'old@test.in', 'admin', ?)")
+      .run(`scrypt$${salt.toString('hex')}$${hash.toString('hex')}`);
+    old.exec(`INSERT INTO clients (id, name) VALUES (1, 'Old Client');
+      INSERT INTO invoices (number, client_id, issue_date, due_date, subtotal, total) VALUES ('OXIV/2026-27/0001', 1, '2026-12-01', '2026-12-31', 100, 118);`);
+    old.close();
+
+    const saved = base;
+    base = await startNode(dir);
+    try {
+      const a = client();
+      assert.equal((await a.login('old@test.in', 'OldPassw0rd')).status, 200);
+      const list = (await a.get('/api/invoices')).data;
+      assert.equal(list[0].type, 'gst');
+      assert.equal((await a.get('/api/settings')).data.regular_invoice_prefix, 'OXIV-INV');
+      const inv = await a.post('/api/invoices', { client_id: 1, items: [{ description: 'x', amount: 10 }] });
+      assert.match((await a.get(`/api/invoices/${inv.data.id}`)).data.number, /\/0002$/);
+    } finally {
+      base = saved;
+    }
+    const check = new DatabaseSync(path.join(dir, 'oxiv.db'));
+    assert.match(check.prepare("SELECT password_hash FROM users WHERE email = 'old@test.in'").get().password_hash, /^pbkdf2\$/, 'upgraded at sign-in');
+    check.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

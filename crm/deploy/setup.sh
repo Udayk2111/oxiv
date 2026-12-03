@@ -71,7 +71,7 @@ PORT=3000
 DATA_DIR=$DATA_DIR
 TRUST_PROXY=1
 ADMIN_EMAIL=$ADMIN_EMAIL
-PUBLIC_ORIGINS=https://oxivhr.com,https://www.oxivhr.com
+PUBLIC_ORIGINS=https://oxiv.in,https://www.oxiv.in,https://oxivhr.com,https://www.oxivhr.com
 EOF
     chmod 640 "$CONF_DIR/oxiv.env"
     chgrp oxiv "$CONF_DIR/oxiv.env"

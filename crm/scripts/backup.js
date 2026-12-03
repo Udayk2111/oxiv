@@ -1,13 +1,15 @@
-'use strict';
 // Consistent online backup of the SQLite database (safe while the server runs).
+// For the Node.js server only. On Cloudflare, D1 keeps its own 30-day history ("Time Travel").
 // Usage: npm run backup            -> backups/oxiv-YYYY-MM-DDTHH-MM.db
-// Schedule daily with cron, e.g.:  15 2 * * * cd /opt/oxiv/crm && npm run backup
-const fs = require('node:fs');
-const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+// Schedule daily with cron, e.g.:  15 2 * * * cd /opt/oxiv && npm run backup
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 
-const dataDir = path.resolve(process.env.DATA_DIR || path.join(__dirname, '..', 'data'));
-const outDir = path.resolve(process.env.BACKUP_DIR || path.join(__dirname, '..', 'backups'));
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dataDir = path.resolve(process.env.DATA_DIR || path.join(root, 'data'));
+const outDir = path.resolve(process.env.BACKUP_DIR || path.join(root, 'backups'));
 const keep = Number(process.env.BACKUP_KEEP || 30);
 
 fs.mkdirSync(outDir, { recursive: true });
