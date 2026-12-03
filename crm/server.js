@@ -12,6 +12,7 @@ const config = {
   production,
   dataDir,
   port: Number(process.env.PORT || 3000),
+  host: process.env.HOST || undefined, // e.g. 127.0.0.1 when behind a reverse proxy
   secureCookies: process.env.SECURE_COOKIES ? process.env.SECURE_COOKIES === 'true' : production,
   trustProxy: process.env.TRUST_PROXY || (production ? 1 : false),
   publicOrigins: (process.env.PUBLIC_ORIGINS || 'https://oxivhr.com,https://www.oxivhr.com')
@@ -42,6 +43,6 @@ if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
 // Clean up expired sessions hourly
 setInterval(() => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(new Date().toISOString()), 3600e3).unref();
 
-createApp(db, config).listen(config.port, () => {
-  console.log(`Oxiv Recruitment & Sales running on http://localhost:${config.port}`);
+createApp(db, config).listen(config.port, config.host, () => {
+  console.log(`Oxiv Recruitment & Sales running on http://${config.host || 'localhost'}:${config.port}`);
 });
