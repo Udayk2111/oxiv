@@ -515,9 +515,12 @@ async function sendToBackend(payload) {
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ action: 'submit', ...payload })
     });
+    const text = await res.text();
     try {
-        return await res.json();
+        return JSON.parse(text);
     } catch (err) {
+        // Usually means the Apps Script deployment is outdated or not authorised; log it to help diagnose.
+        console.error('Form backend returned a non-JSON reply:', res.status, text.slice(0, 500));
         throw new Error('Unexpected server response.');
     }
 }
