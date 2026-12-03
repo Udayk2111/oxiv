@@ -98,7 +98,7 @@ module.exports = function salesRoutes(db) {
       FROM jobs j WHERE client_id = ? ORDER BY j.created_at DESC`).all(id);
     client.deals = db.prepare('SELECT id, title, stage, value, expected_close FROM deals WHERE client_id = ? ORDER BY created_at DESC').all(id);
     client.invoices = A.can(req.user.role, 'invoices:read')
-      ? db.prepare('SELECT id, number, issue_date, due_date, total, status FROM invoices WHERE client_id = ? ORDER BY issue_date DESC').all(id)
+      ? db.prepare('SELECT id, number, type, issue_date, due_date, total, status FROM invoices WHERE client_id = ? ORDER BY issue_date DESC').all(id)
       : [];
     res.json(client);
   });

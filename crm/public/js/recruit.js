@@ -2,6 +2,7 @@ import {
   state, html, raw, $, $$, api, GET, POST, PATCH, DEL, can, route, navigate, openModal, formModal, toast, fail, diff, timeline,
   pill, setQuery, inr, lakh, fdate, fdt, fts, label, todayStr, STAGE_LABEL,
 } from './core.js';
+import { chooseInvoiceType } from './finance.js';
 
 const recruiters = () => state.users.filter((u) => u.active && ['recruiter', 'admin'].includes(u.role)).map((u) => [u.id, u.name]);
 const CATEGORY_LABEL = { dental: 'Dental', doctors: 'Doctors / RMO', surgical: 'Surgical', critical_care: 'Critical care', nursing: 'Nursing',
@@ -487,7 +488,10 @@ async function placementsPage(view, _p, query) {
       : html`<tr><td colspan="9" class="empty">No placements yet.</td></tr>`}</tbody></table></div>`);
   $('[name=status]', view).onchange = (e) => { const nq = { status: e.target.value }; setQuery(nq); placementsPage(view, _p, nq); };
   $$('[data-inv]', view).forEach((b) => { b.onclick = async () => {
-    try { const r = await POST(`/placements/${b.dataset.inv}/invoice`); toast('Draft invoice created'); navigate(`#/invoices/${r.id}`); } catch (e) { fail(e); }
+    const p = list.find((x) => String(x.id) === b.dataset.inv);
+    const choice = await chooseInvoiceType(`Invoice ${p.client_name} for ${p.candidate_name}`);
+    if (!choice) return;
+    try { const r = await POST(`/placements/${p.id}/invoice`, choice); toast('Draft invoice created'); navigate(`#/invoices/${r.id}`); } catch (e) { fail(e); }
   }; });
 }
 

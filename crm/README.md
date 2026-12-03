@@ -15,7 +15,7 @@ It replaces the old `admin.html` portal, whose data lived in each person's brows
 | **Pipeline** | Per-job board: Sourced → Screened → Submitted → Interview → Selected → Offered → Joined (or Rejected/Dropped with reason). Full stage history |
 | **Interviews** | Scheduling, outcomes and client feedback (which move the pipeline automatically), one-click WhatsApp reminder |
 | **Placements** | Placement fee calculated from the client agreement, guarantee-period tracking, auto-marks the job filled |
-| **Invoices** | GST tax invoices (CGST+SGST within the state, IGST outside it), financial-year numbering such as `OXIV/2026-27/0001`, amount in words, print/save as PDF, payment tracking and overdue alerts |
+| **Invoices** | Choose per invoice: **GST tax invoice** (CGST+SGST within the state, IGST outside it, e.g. `OXIV/2026-27/0001`) or **regular invoice** with no GST and its own number series (e.g. `OXIV-INV/2026-27/0001`). Amount in words, print/save as PDF, payment tracking and overdue alerts |
 | **Productivity** | Recruiters log daily calls; the team daily report adds candidates added, submissions and interviews automatically |
 | **Reports** | Recruiter scorecard, funnel and source effectiveness, time to fill, sales win rates, top clients, lost reasons |
 | **Security** | Individual logins, hashed passwords, lockout after 5 failed attempts, role permissions, audit log of every change |
@@ -72,7 +72,7 @@ Point a subdomain such as `app.oxivhr.com` at it. **It must be served over HTTPS
 | `PUBLIC_ORIGINS` | `https://oxivhr.com,https://www.oxivhr.com` | Websites allowed to send forms to the public API |
 | `TRUST_PROXY` | `1` in production | Express trust-proxy setting, so lockouts use the real visitor IP |
 
-After the first sign-in, open **Settings** to enter the company GSTIN, address, bank details and invoice prefix. These are printed on invoices.
+After the first sign-in, open **Settings** to enter the company GSTIN, address, bank details and the number prefixes for GST and regular invoices. These are printed on invoices.
 
 ## Connect the website (oxivhr.com)
 

@@ -14,15 +14,17 @@ function financialYear(dateStr) {
 module.exports = function financeRoutes(db) {
   const r = express.Router();
 
-  function nextNumber(issueDate) {
+  // GST and regular invoices use separate number series, so the GST series stays unbroken
+  function nextNumber(issueDate, type) {
     const s = getSettings(db);
-    const prefix = `${(s.invoice_prefix || 'INV').replace(/[^A-Za-z0-9-]/g, '')}/${financialYear(issueDate)}/`;
+    const raw = type === 'regular' ? (s.regular_invoice_prefix || 'INV') : (s.invoice_prefix || 'OXIV');
+    const prefix = `${raw.replace(/[^A-Za-z0-9-]/g, '')}/${financialYear(issueDate)}/`;
     const last = db.prepare('SELECT number FROM invoices WHERE number LIKE ? ORDER BY id DESC LIMIT 1').get(`${prefix}%`);
     const seq = last ? Number(last.number.slice(prefix.length)) + 1 : 1;
     return prefix + String(seq).padStart(4, '0');
   }
 
-  function createInvoice({ clientId, placementId, issueDate, items, notes }, userId) {
+  function createInvoice({ clientId, placementId, issueDate, items, notes, type = 'gst' }, userId) {
     const client = mustGet(db, 'SELECT * FROM clients WHERE id = ?', clientId);
     if (!Array.isArray(items) || !items.length) throw new HttpError(400, 'Add at least one line item');
     const lines = items.map((it) => clean(it, {
@@ -31,7 +33,7 @@ module.exports = function financeRoutes(db) {
       amount: { type: 'number', required: true, min: 0, label: 'Item amount' },
     }));
     const s = getSettings(db);
-    const rate = Number(s.gst_rate || 0);
+    const rate = type === 'regular' ? 0 : Number(s.gst_rate || 0);
     const subtotal = round2(lines.reduce((a, l) => a + l.amount, 0));
     // Same state as Oxiv => CGST + SGST; different state => IGST
     const intra = !client.state || !s.company_state || client.state === s.company_state;
@@ -43,11 +45,11 @@ module.exports = function financeRoutes(db) {
     const issue = issueDate || today();
     return tx(db, () => {
       const id = insert(db, 'invoices', {
-        number: nextNumber(issue), client_id: clientId, placement_id: placementId ?? null, issue_date: issue,
+        number: nextNumber(issue, type), type, client_id: clientId, placement_id: placementId ?? null, issue_date: issue,
         due_date: addDays(issue, client.payment_terms_days ?? 30), subtotal, cgst, sgst, igst, total, status: 'draft', notes: notes ?? null,
       });
       for (const l of lines) insert(db, 'invoice_items', { ...l, invoice_id: id });
-      audit(db, userId, 'create', 'invoice', id, { total });
+      audit(db, userId, 'create', 'invoice', id, { type, total });
       return id;
     });
   }
@@ -58,6 +60,7 @@ module.exports = function financeRoutes(db) {
     if (req.query.status === 'overdue') { where.push("i.status = 'sent' AND i.due_date < ?"); params.push(today()); }
     else if (req.query.status) { where.push('i.status = ?'); params.push(String(req.query.status)); }
     if (req.query.client_id) { where.push('i.client_id = ?'); params.push(intParam(req.query.client_id)); }
+    if (req.query.type) { where.push('i.type = ?'); params.push(String(req.query.type)); }
     const rows = db.prepare(`
       SELECT i.*, c.name AS client_name, CAST(julianday(?) - julianday(i.due_date) AS INTEGER) AS days_overdue
       FROM invoices i JOIN clients c ON c.id = i.client_id
@@ -77,10 +80,11 @@ module.exports = function financeRoutes(db) {
   r.post('/invoices', A.requirePerm('invoices:write'), (req, res) => {
     const b = clean(req.body, {
       client_id: { type: 'int', required: true, label: 'Client' },
+      type: { type: 'enum', values: ['gst', 'regular'], default: 'gst', label: 'Invoice type' },
       issue_date: { type: 'date', label: 'Invoice date' },
       notes: { type: 'text', max: 2000 },
     });
-    const id = createInvoice({ clientId: b.client_id, issueDate: b.issue_date, items: req.body.items, notes: b.notes }, req.user.id);
+    const id = createInvoice({ clientId: b.client_id, type: b.type, issueDate: b.issue_date, items: req.body.items, notes: b.notes }, req.user.id);
     res.status(201).json({ id });
   });
 
@@ -95,9 +99,13 @@ module.exports = function financeRoutes(db) {
       throw new HttpError(409, 'An invoice already exists for this placement');
     }
     if (!(p.fee_amount > 0)) throw new HttpError(400, 'Set the placement fee before invoicing');
+    const opts = clean(req.body, {
+      type: { type: 'enum', values: ['gst', 'regular'], default: 'gst', label: 'Invoice type' },
+      issue_date: { type: 'date', label: 'Invoice date' },
+    });
     const ctc = new Intl.NumberFormat('en-IN').format(p.annual_ctc);
     const id = createInvoice({
-      clientId: p.client_id, placementId: pid, issueDate: req.body?.issue_date,
+      clientId: p.client_id, placementId: pid, issueDate: opts.issue_date, type: opts.type,
       items: [{ description: `Recruitment service fee – ${p.candidate_name}, ${p.job_title} (joined ${p.joining_date}; annual CTC ₹${ctc})`, amount: p.fee_amount }],
     }, req.user.id);
     res.status(201).json({ id });

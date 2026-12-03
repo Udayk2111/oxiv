@@ -133,6 +133,7 @@ async function main() {
   await fin.patch(`/invoices/${inv.id}`, { status: 'sent' });
   await fin.post('/invoices', { client_id: clients['Sunrise Multispeciality'], issue_date: addDays(today(), -45), items: [{ description: 'Recruitment fee – Staff Nurse (Oct)', amount: 30000 }] })
     .then((r) => fin.patch(`/invoices/${r.id}`, { status: 'sent' }));
+  await fin.post('/invoices', { client_id: clients['Galaxy Dental'], type: 'regular', items: [{ description: 'Candidate background verification charges', amount: 6000 }], notes: 'GST not applicable.' });
 
   server.close();
   console.log('\nDemo data loaded. Sign in with any of these (password: ' + DEMO_PASSWORD + '):');

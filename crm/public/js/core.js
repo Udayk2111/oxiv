@@ -102,7 +102,7 @@ const PILL = {
   rejected: 'red', dropped: 'red', new: '', contacted: 'blue', meeting: 'blue', proposal: 'amber', negotiation: 'amber', won: 'green', lost: 'red',
   open: 'green', on_hold: 'amber', filled: 'navy', cancelled: 'red', active: 'green', prospect: 'blue', inactive: '', placed: 'navy',
   blacklisted: 'red', draft: '', sent: 'amber', paid: 'green', scheduled: 'blue', completed: 'green', no_show: 'red',
-  overdue: 'red', permanent: 'blue', contract: 'teal', urgent: 'red',
+  overdue: 'red', permanent: 'blue', contract: 'teal', urgent: 'red', gst: 'blue', regular: 'teal',
 };
 export const pill = (s, text) => html`<span class="pill ${PILL[s] ?? ''}">${text ?? STAGE_LABEL[s] ?? label(s)}</span>`;
 

@@ -307,6 +307,59 @@ test('public website endpoints', async () => {
   assert.equal((await admin.get('/api/deals?q=Spam')).data.length, 0);
 });
 
+test('GST and regular invoices', async () => {
+  const fin = client();
+  await fin.login('fin@test.in', 'Passw0rd!');
+  const admin = client();
+  await admin.login('admin@test.in', 'Passw0rd!');
+  const cl = await admin.post('/api/clients', { name: 'Invoice Type Clinic', state: 'Telangana' });
+  const items = [{ description: 'Recruitment fee', amount: 50000 }];
+
+  const g = await fin.post('/api/invoices', { client_id: cl.data.id, type: 'gst', items });
+  const r1 = await fin.post('/api/invoices', { client_id: cl.data.id, type: 'regular', items });
+  const r2 = await fin.post('/api/invoices', { client_id: cl.data.id, type: 'regular', items });
+  const def = await fin.post('/api/invoices', { client_id: cl.data.id, items });
+  assert.equal((await fin.post('/api/invoices', { client_id: cl.data.id, type: 'other', items })).status, 400);
+
+  const gi = (await fin.get(`/api/invoices/${g.data.id}`)).data;
+  assert.equal(gi.type, 'gst');
+  assert.equal(gi.cgst + gi.sgst, 9000);
+  assert.equal(gi.total, 59000);
+
+  const ri = (await fin.get(`/api/invoices/${r1.data.id}`)).data;
+  assert.equal(ri.type, 'regular');
+  assert.equal(ri.cgst + ri.sgst + ri.igst, 0);
+  assert.equal(ri.total, 50000);
+  assert.match(ri.number, /^OXIV-INV\/\d{4}-\d{2}\/0001$/);
+  assert.match((await fin.get(`/api/invoices/${r2.data.id}`)).data.number, /\/0002$/, 'regular series is consecutive');
+  assert.equal((await fin.get(`/api/invoices/${def.data.id}`)).data.type, 'gst', 'defaults to GST');
+  // The GST series is not interrupted by regular invoices
+  const gNum = Number(gi.number.split('/').pop());
+  const defNum = Number((await fin.get(`/api/invoices/${def.data.id}`)).data.number.split('/').pop());
+  assert.equal(defNum, gNum + 1);
+
+  const onlyRegular = await fin.get('/api/invoices?type=regular');
+  assert.ok(onlyRegular.data.length >= 2 && onlyRegular.data.every((i) => i.type === 'regular'));
+});
+
+test('older databases are upgraded with the invoice type column', () => {
+  const file = path.join(dataDir, 'old.db');
+  const { DatabaseSync } = require('node:sqlite');
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE invoices (id INTEGER PRIMARY KEY, number TEXT NOT NULL UNIQUE, client_id INTEGER NOT NULL, placement_id INTEGER,
+      issue_date TEXT NOT NULL, due_date TEXT NOT NULL, subtotal REAL NOT NULL, cgst REAL NOT NULL DEFAULT 0, sgst REAL NOT NULL DEFAULT 0,
+      igst REAL NOT NULL DEFAULT 0, total REAL NOT NULL, status TEXT NOT NULL DEFAULT 'draft', paid_on TEXT, notes TEXT, created_at TEXT);
+    INSERT INTO clients VALUES (1, 'Old Client');
+    INSERT INTO invoices (number, client_id, issue_date, due_date, subtotal, total) VALUES ('OXIV/2026-27/0001', 1, '2026-12-01', '2026-12-31', 100, 118);`);
+  old.close();
+  const upgraded = openDb(file);
+  assert.equal(upgraded.prepare('SELECT type FROM invoices').get().type, 'gst');
+  assert.equal(upgraded.prepare("SELECT value FROM settings WHERE key = 'regular_invoice_prefix'").get().value, 'OXIV-INV');
+  upgraded.close();
+  openDb(file).close(); // re-running the upgrade is harmless
+});
+
 test('user management', async () => {
   const a = client();
   await a.login('admin@test.in', 'Passw0rd!');

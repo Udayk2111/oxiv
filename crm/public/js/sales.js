@@ -221,8 +221,8 @@ async function clientPage(view, { id }) {
       <div class="card"><h2>Job orders</h2><div class="table-wrap"><table><thead><tr><th>Title</th><th>Status</th><th class="num">Openings</th><th class="num">Candidates</th><th class="num">Joined</th><th>Created</th></tr></thead>
         <tbody>${c.jobs.length ? c.jobs.map((j) => html`<tr class="click" data-job-id="${j.id}"><td><b>${j.title}</b> ${j.urgent ? pill('urgent', 'Urgent') : ''}</td><td>${pill(j.status)}</td><td class="num">${j.openings}</td><td class="num">${j.applicants}</td><td class="num">${j.joined}</td><td>${fdate(j.created_at.slice(0, 10))}</td></tr>`)
           : html`<tr><td colspan="6" class="empty">No job orders yet.</td></tr>`}</tbody></table></div></div>
-      ${c.invoices.length ? html`<div class="card"><h2>Invoices</h2><table><thead><tr><th>Number</th><th>Date</th><th>Due</th><th class="num">Total</th><th>Status</th></tr></thead>
-        <tbody>${c.invoices.map((i) => html`<tr class="click" data-inv="${i.id}"><td>${i.number}</td><td>${fdate(i.issue_date)}</td><td>${fdate(i.due_date)}</td><td class="num">${inr(i.total)}</td><td>${pill(i.status)}</td></tr>`)}</tbody></table></div>` : ''}
+      ${c.invoices.length ? html`<div class="card"><h2>Invoices</h2><table><thead><tr><th>Number</th><th>Type</th><th>Date</th><th>Due</th><th class="num">Total</th><th>Status</th></tr></thead>
+        <tbody>${c.invoices.map((i) => html`<tr class="click" data-inv="${i.id}"><td>${i.number}</td><td>${pill(i.type, i.type === 'regular' ? 'Regular' : 'GST')}</td><td>${fdate(i.issue_date)}</td><td>${fdate(i.due_date)}</td><td class="num">${inr(i.total)}</td><td>${pill(i.status)}</td></tr>`)}</tbody></table></div>` : ''}
       <div class="card"><h2>Activity</h2><div id="tl"></div></div>
     </div><div>
       <div class="card"><h3>Agreement</h3><dl class="facts">

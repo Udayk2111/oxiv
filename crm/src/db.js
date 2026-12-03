@@ -11,6 +11,7 @@ const DEFAULT_SETTINGS = {
   company_email: '',
   company_phone: '',
   invoice_prefix: 'OXIV',
+  regular_invoice_prefix: 'OXIV-INV',
   gst_rate: '18',
   bank_details: '',
   default_fee_percent: '8.33',
@@ -22,9 +23,18 @@ function openDb(file) {
   db.exec('PRAGMA foreign_keys = ON;');
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+  migrate(db);
   const ins = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, v);
   return db;
+}
+
+/** Upgrade databases created by earlier versions. Each step is safe to re-run. */
+function migrate(db) {
+  const hasColumn = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+  if (!hasColumn('invoices', 'type')) {
+    db.exec("ALTER TABLE invoices ADD COLUMN type TEXT NOT NULL DEFAULT 'gst' CHECK (type IN ('gst','regular'))");
+  }
 }
 
 /** Run fn inside a transaction; rolls back on throw. */

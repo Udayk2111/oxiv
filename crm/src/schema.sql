@@ -208,6 +208,7 @@ CREATE TABLE IF NOT EXISTS placements (
 CREATE TABLE IF NOT EXISTS invoices (
   id           INTEGER PRIMARY KEY,
   number       TEXT NOT NULL UNIQUE,
+  type         TEXT NOT NULL DEFAULT 'gst' CHECK (type IN ('gst','regular')),
   client_id    INTEGER NOT NULL REFERENCES clients(id) ON DELETE RESTRICT,
   placement_id INTEGER REFERENCES placements(id) ON DELETE SET NULL,
   issue_date   TEXT NOT NULL,
