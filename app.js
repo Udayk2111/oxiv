@@ -7,6 +7,17 @@
 // Configured with user's official production Webhook endpoint
 let GOOGLE_WEBHOOK_URL = localStorage.getItem('oxiv_webhook_url') || 'https://script.google.com/macros/s/AKfycbwWauULexDVgJqAklqaKFd_Nofj4D_JalY1jbiVc3zpGUc5U2_sEgh0mNM-3IdstpKEww/exec';
 
+// --- OXIV WORKSPACE (RECRUITMENT & SALES SYSTEM) INTEGRATION ---
+// Set this to the address of the Oxiv Workspace server, e.g. 'https://app.oxivhr.com'.
+// When set, website forms are also sent straight into the system (candidates and
+// hospital leads), the job board shows live openings, and the tracker shows real status.
+// Leave it empty to keep the website working exactly as before (Google Sheet only).
+const CRM_API_BASE = '';
+
+function escHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 // --- SEED JOB OPENINGS DATA (Healthcare & Dental) ---
 const JOB_OPENINGS = [
     {
@@ -111,6 +122,7 @@ const TRACKER_DB = {
 document.addEventListener('DOMContentLoaded', () => {
     initNavigation();
     renderJobs('all');
+    loadLiveJobs();
     initJobCategoryTabs();
     initModals();
     initForms();
@@ -180,23 +192,50 @@ function renderJobs(categoryFilter = 'all', searchQuery = '') {
         <div class="job-card">
             <div>
                 ${job.urgent ? '<span class="job-badge">Urgent Requirement</span>' : '<span class="job-badge" style="background: rgba(0,59,100,0.1); color: var(--color-navy);">Full Time</span>'}
-                <h3 class="job-title">${job.title}</h3>
+                <h3 class="job-title">${escHtml(job.title)}</h3>
                 <div class="job-meta">
-                    <span>🏥 ${job.hospital}</span>
-                    <span>📍 ${job.location}</span>
+                    <span>🏥 ${escHtml(job.hospital)}</span>
+                    <span>📍 ${escHtml(job.location)}</span>
                 </div>
                 <div class="job-details-list">
-                    <div><strong>Exp:</strong> ${job.experience}</div>
-                    <div><strong>Qualification:</strong> ${job.qualification}</div>
-                    <div><strong>Shifts:</strong> ${job.shifts}</div>
+                    <div><strong>Exp:</strong> ${escHtml(job.experience)}</div>
+                    <div><strong>Qualification:</strong> ${escHtml(job.qualification)}</div>
+                    <div><strong>Shifts:</strong> ${escHtml(job.shifts)}</div>
                 </div>
             </div>
             <div class="job-card-footer">
-                <div class="job-salary">${job.salary}</div>
-                <button class="btn btn-outline" onclick="openJobApplyModal('${job.id}', '${job.title}')">Quick Apply</button>
+                <div class="job-salary">${escHtml(job.salary)}</div>
+                <button class="btn btn-outline" data-job-id="${escHtml(job.id)}" data-job-title="${escHtml(job.title)}" onclick="openJobApplyModal(this.dataset.jobId, this.dataset.jobTitle)">Quick Apply</button>
             </div>
         </div>
     `).join('');
+}
+
+// --- LIVE JOBS FROM OXIV WORKSPACE ---
+function loadLiveJobs() {
+    if (!CRM_API_BASE) return;
+    const inr = n => new Intl.NumberFormat('en-IN').format(n);
+    fetch(CRM_API_BASE + '/api/public/jobs')
+        .then(res => res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status)))
+        .then(jobs => {
+            if (!Array.isArray(jobs)) return;
+            JOB_OPENINGS.length = 0;
+            jobs.forEach(j => JOB_OPENINGS.push({
+                id: String(j.id),
+                title: j.title,
+                category: j.category || 'all',
+                hospital: j.hospital,
+                location: j.location || 'Hyderabad',
+                experience: (j.experience_min != null || j.experience_max != null) ? `${j.experience_min ?? 0} - ${j.experience_max ?? '+'} Years` : 'Any',
+                salary: (j.salary_min || j.salary_max) ? `₹${inr(j.salary_min || 0)} - ₹${inr(j.salary_max || j.salary_min)} / month` : 'Best in industry',
+                shifts: j.shift || (j.engagement_model === 'contract' ? 'Oxiv Managed Payroll' : 'Full Time'),
+                qualification: j.qualification || 'As per role',
+                urgent: Boolean(j.urgent)
+            }));
+            const active = document.querySelector('#jobCategoryTabs .tab-btn.active');
+            renderJobs(active ? active.dataset.category : 'all');
+        })
+        .catch(err => console.error('Could not load live jobs:', err));
 }
 
 // --- JOB CATEGORY TABS ---
@@ -327,6 +366,21 @@ function sendToWebhook(payload) {
             console.error('Webhook error:', err);
         });
     }
+
+    sendToWorkspace(payload);
+}
+
+// --- SEND TO OXIV WORKSPACE (candidates and hospital leads) ---
+function sendToWorkspace(payload) {
+    if (!CRM_API_BASE) return;
+    const path = payload.type === 'employer' ? '/api/public/employer-requests' : '/api/public/candidates';
+    fetch(CRM_API_BASE + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    })
+    .then(res => { if (!res.ok) res.json().then(d => console.error('Workspace sync error:', d.error)); })
+    .catch(err => console.error('Workspace sync error:', err));
 }
 
 // --- FORMS SUBMISSION ENGINE ---
@@ -428,10 +482,11 @@ function initForms() {
             const phone = document.getElementById('applyCandPhone').value.trim();
             const experience = document.getElementById('applyCandExp').value;
             const jobId = document.getElementById('applyJobId').value;
+            const job = JOB_OPENINGS.find(j => String(j.id) === String(jobId));
 
             const payload = {
                 type: 'candidate',
-                name, phone, specialty: `Applied for ${jobId}`, experience, location: 'Hyderabad', bio: 'Quick Apply Submission'
+                name, phone, specialty: job ? job.title : `Applied for ${jobId}`, experience, location: 'Hyderabad', bio: 'Quick Apply Submission', jobId
             };
 
             sendToWebhook(payload);
@@ -476,6 +531,11 @@ function initTracker() {
             const val = input.value.trim();
             if (!val) {
                 showToast('Please enter a valid phone number or Application ID.');
+                return;
+            }
+
+            if (CRM_API_BASE) {
+                checkLiveStatus(val, resultDiv);
                 return;
             }
 
@@ -529,13 +589,68 @@ function initTracker() {
                 resultDiv.innerHTML = `
                     <div class="tracker-result-card" style="text-align: center; border-color: rgba(239, 68, 68, 0.4);">
                         <h4 style="color: #ef4444; margin-bottom: 8px;">No Application Record Found</h4>
-                        <p style="font-size: 14px; color: var(--text-muted);">No candidate record matching "${val}" was found in our active database.</p>
+                        <p style="font-size: 14px; color: var(--text-muted);">No candidate record matching "${escHtml(val)}" was found in our active database.</p>
                         <p style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Try demo numbers: <strong>8309972506</strong> or <strong>8985348506</strong> or submit a new resume.</p>
                     </div>
                 `;
             }
         });
     }
+}
+
+// --- LIVE APPLICATION STATUS FROM OXIV WORKSPACE ---
+function checkLiveStatus(phone, resultDiv) {
+    resultDiv.classList.remove('hidden');
+    resultDiv.innerHTML = '<div class="tracker-result-card" style="text-align:center;">Checking status…</div>';
+    fetch(CRM_API_BASE + '/api/public/status?phone=' + encodeURIComponent(phone))
+        .then(res => res.json().then(data => res.ok ? data : Promise.reject(new Error(data.error || 'Lookup failed'))))
+        .then(data => {
+            if (!data.found) {
+                resultDiv.innerHTML = `
+                    <div class="tracker-result-card" style="text-align: center; border-color: rgba(239, 68, 68, 0.4);">
+                        <h4 style="color: #ef4444; margin-bottom: 8px;">No Application Record Found</h4>
+                        <p style="font-size: 14px; color: var(--text-muted);">Please enter the mobile number you registered with, or submit your resume.</p>
+                    </div>`;
+                return;
+            }
+            const labels = ['Sourced / Screened', 'Client Shortlisted', 'Interview Venue', 'Selected', 'Joined Clinic/Hospital'];
+            const apps = data.applications.length ? data.applications : [{
+                ref: data.ref, role: 'Profile registered', hospital: '', step: 1, status: 'Profile Registered', appliedOn: data.registeredOn
+            }];
+            resultDiv.innerHTML = apps.map(app => {
+                const step = app.step || 0;
+                const closed = step === 0;
+                const detail = closed
+                    ? 'This application is closed. Our recruiters will contact you for other suitable openings.'
+                    : app.interviewAt
+                        ? `Interview scheduled on ${new Date(app.interviewAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}${app.hospital ? ' at ' + app.hospital : ''}.`
+                        : `${app.status}${app.hospital ? ' – ' + app.hospital : ''}. An Oxiv recruiter will keep you updated.`;
+                return `
+                    <div class="tracker-result-card" style="margin-bottom: 16px;">
+                        <div class="tracker-header-info">
+                            <div>
+                                <h3 style="color: var(--color-navy); font-size: 20px;">${escHtml(data.firstName)}</h3>
+                                <span style="font-size: 13px; color: var(--text-muted);">${escHtml(app.role)} • Ref: <strong>${escHtml(app.ref)}</strong></span>
+                            </div>
+                            <div style="text-align: right;">
+                                <span class="tag-verified">${escHtml(app.status)}</span>
+                                <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">Applied: ${escHtml(app.appliedOn)}</div>
+                            </div>
+                        </div>
+                        <p style="font-size: 14px; color: var(--color-navy); background: var(--color-cyan-light); padding: 12px 16px; border-radius: 8px; margin-bottom: 20px;">
+                            📌 <strong>Current Status:</strong> ${escHtml(detail)}
+                        </p>
+                        ${closed ? '' : `<div class="timeline-steps">${labels.map((label, i) => {
+                            const n = i + 1;
+                            const cls = step > n || (n === 5 && step >= 5) ? 'completed' : step === n ? 'active' : '';
+                            return `<div class="step-item ${cls}"><div class="step-circle">${step > n || (n === 5 && step >= 5) ? '✓' : n}</div><div class="step-label">${label}</div></div>`;
+                        }).join('')}</div>`}
+                    </div>`;
+            }).join('');
+        })
+        .catch(err => {
+            resultDiv.innerHTML = `<div class="tracker-result-card" style="text-align:center;">${escHtml(err.message)}</div>`;
+        });
 }
 
 // --- TOAST NOTIFICATION SYSTEM ---
