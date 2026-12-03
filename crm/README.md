@@ -54,18 +54,29 @@ Run the tests with `npm test`.
 
 ## Put it online
 
-GitHub Pages only hosts static websites, so this app needs a small server. Any of these work:
+GitHub Pages only hosts static websites, so this app needs a small server. The recommended option is a **DigitalOcean server in Bangalore** (Ubuntu 24.04, $6/month), with weekly backups switched on.
 
-- **A small VPS** (DigitalOcean, Hetzner, AWS Lightsail, about ₹500–800 a month): install Node 22, run `npm ci --omit=dev && NODE_ENV=production npm start` under a process manager such as `systemd` or `pm2`, and put Caddy or Nginx in front for HTTPS.
-- **Docker** (Render, Railway, Fly.io, or your VPS): `docker build -t oxiv-workspace .` then run it with a persistent volume mounted at `/data`.
+1. Create the server. Then, at your domain provider, add an **A record** named `app` that points to the server's IP address.
+2. Open the server's console and run:
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/udayk2111/oxiv/claude/cool-johnson-fy89ue/crm/deploy/setup.sh
+   bash setup.sh app.oxivhr.com you@example.com
+   ```
+   This installs Node.js 22, Caddy (automatic HTTPS), the app as a service that starts on boot, a firewall, and a daily database backup. At the end it prints the address and the first admin password.
+3. To install a newer version later, run `oxiv-update` on the server. It backs up the database first.
 
-Point a subdomain such as `app.oxivhr.com` at it. **It must be served over HTTPS in production**, because login cookies are marked secure.
+The data lives in `/var/lib/oxiv`, the settings in `/etc/oxiv/oxiv.env`, and `journalctl -u oxiv` shows the log.
+
+Docker also works (`docker build -t oxiv-workspace .`, with a persistent volume at `/data`), but the Docker image hasn't been tested yet.
+
+Whichever you use, **it must be served over HTTPS in production**, because login cookies are marked secure.
 
 ### Settings (environment variables)
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3000` | Port to listen on |
+| `HOST` | all interfaces | Set to `127.0.0.1` behind a reverse proxy |
 | `DATA_DIR` | `crm/data` | Where the database and resumes are stored. **Must be on persistent storage** |
 | `NODE_ENV` | – | Set to `production` online (secure cookies, trusts one reverse proxy) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@oxivhr.com` / random | Initial admin account, used only on the very first start |
