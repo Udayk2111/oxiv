@@ -15,7 +15,7 @@ function bars(rows, order, labels) {
     const n = rows.find((r) => r.stage === k)?.n || 0;
     return html`<div style="display:grid;grid-template-columns:130px 1fr 40px;gap:8px;align-items:center;margin-bottom:6px">
       <span class="small">${labels[k] || label(k)}</span>
-      <div style="background:#EAF0F6;border-radius:4px;height:14px"><div style="width:${Math.round((n / max) * 100)}%;background:var(--blue);height:100%;border-radius:4px"></div></div>
+      <div style="background:var(--col-bg);border-radius:4px;height:14px"><div style="width:${Math.round((n / max) * 100)}%;background:var(--blue);height:100%;border-radius:4px"></div></div>
       <span class="small right"><b>${n}</b></span></div>`;
   })}</div>`;
 }

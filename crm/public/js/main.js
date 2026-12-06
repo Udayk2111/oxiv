@@ -71,12 +71,17 @@ function shell() {
       <nav class="nav">${sections.map((s) => html`${s.sect ? html`<div class="sect">${s.sect}</div>` : ''}${s.items.map((i) =>
         html`<a href="${i.href}" data-nav="${i.href}"><span>${i.icon}</span>${i.label}${i.badge ? html`<span class="badge hidden" data-badge="${i.badge}"></span>` : ''}</a>`)}`)}</nav>
       <div class="userbox"><b>${state.user.name}</b>${state.user.title || state.user.role} · <span style="text-transform:capitalize">${state.user.role}</span>
-        <div style="margin-top:8px"><a href="#" data-account>My account</a><a href="#" data-logout>Sign out</a></div></div>
+        <div style="margin-top:8px"><a href="#" data-account>My account</a><a href="#" data-logout>Sign out</a></div>
+        <div class="theme-switch" role="group" aria-label="Colour theme">
+          <button type="button" data-theme-set="auto" title="Follow this device's setting">Auto</button>
+          <button type="button" data-theme-set="light">☀ Light</button>
+          <button type="button" data-theme-set="dark">☾ Dark</button></div></div>
     </aside>
     <div>
       <div class="topbar"><button data-menu aria-label="Menu">☰</button><b>Oxiv Workspace</b></div>
       <main class="main" id="view"></main>
     </div></div>`);
+  setupThemeSwitch();
   $('[data-logout]').onclick = async (e) => { e.preventDefault(); await POST('/auth/logout'); location.hash = '#/'; location.reload(); };
   $('[data-account]').onclick = (e) => { e.preventDefault(); changePassword(); };
   $('[data-menu]').onclick = () => $('.sidebar').classList.toggle('open');
@@ -158,3 +163,23 @@ async function boot() {
 
 window.addEventListener('hashchange', renderRoute);
 boot();
+
+// ---- Colour theme (Auto / Light / Dark), remembered on this device ----
+function currentTheme() {
+  try { return localStorage.getItem('oxiv-theme') || 'auto'; } catch { return 'auto'; }
+}
+
+function applyTheme(theme) {
+  if (theme === 'light' || theme === 'dark') document.documentElement.setAttribute('data-theme', theme);
+  else document.documentElement.removeAttribute('data-theme');
+  try { localStorage.setItem('oxiv-theme', theme); } catch { /* storage blocked: applies until reload */ }
+  document.querySelectorAll('[data-theme-set]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.themeSet === theme);
+    b.setAttribute('aria-pressed', String(b.dataset.themeSet === theme));
+  });
+}
+
+function setupThemeSwitch() {
+  document.querySelectorAll('[data-theme-set]').forEach((b) => { b.onclick = () => applyTheme(b.dataset.themeSet); });
+  applyTheme(currentTheme());
+}
