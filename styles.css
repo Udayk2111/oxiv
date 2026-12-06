@@ -632,6 +632,6 @@ input.hp-field { position: absolute !important; left: 0 !important; top: 0 !impo
 .apply-aside img.aside-candidate { object-position: 53% 30%; }
 .apply-aside img.aside-employer { object-position: 52% 30%; }
 
-/* TEMP deployment test: remove before merging */
+/* TEMP deployment test (preview builds on): remove before merging */
 .hero .eyebrow { color: #12A150; }
 .hero .eyebrow::before { background: #12A150; }
