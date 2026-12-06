@@ -521,7 +521,7 @@ test('Node: sign-in and lockout alert emails', { skip: !onNode && 'Node.js only'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxiv-mail-'));
   const saved = base;
   try {
-    base = await startNode(dir, { RESEND_API_KEY: 're_test_key', RESEND_API_URL: `http://127.0.0.1:${fake.address().port}/emails`, MAIL_FROM: 'Oxiv <alerts@oxiv.in>' });
+    base = await startNode(dir, { RESEND_API_KEY: 're_test_key', RESEND_API_URL: `http://127.0.0.1:${fake.address().port}/emails`, MAIL_FROM: 'Oxiv <alerts@oxivhr.com>' });
     const waitFor = async (n) => {
       for (let i = 0; i < 50 && received.length < n; i++) await new Promise((r) => setTimeout(r, 50));
       assert.equal(received.length, n);
@@ -542,7 +542,7 @@ test('Node: sign-in and lockout alert emails', { skip: !onNode && 'Node.js only'
     await waitFor(1);
     const m = received[0];
     assert.equal(m.auth, 'Bearer re_test_key');
-    assert.equal(m.from, 'Oxiv <alerts@oxiv.in>');
+    assert.equal(m.from, 'Oxiv <alerts@oxivhr.com>');
     assert.deepEqual(m.to, ['owner@oxiv.in', 'ops@oxiv.in']);
     assert.match(m.subject, /^Sign-in: Rita <b>R<\/b> \(recruiter\)/);
     assert.match(m.html, /Rita &lt;b&gt;R&lt;\/b&gt;/, 'names are escaped in the HTML');

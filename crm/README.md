@@ -73,9 +73,16 @@ Click **Save and Deploy**.
 
 **3. Connect the database.** In the project, open **Settings → Bindings → Add → D1 database**. Set the variable name to `DB` and choose `oxiv-workspace`. Then open **Deployments**, and on the latest deployment choose **⋯ → Retry deployment** so the setting takes effect.
 
-**4. Add your address.** Open **Custom domains → Set up a custom domain** and enter, for example, `app.oxiv.in`. Because the domain is already on Cloudflare, the DNS record is added for you and HTTPS is automatic.
+**4. Add your address (app.oxivhr.com).** In the project, open **Custom domains → Set up a custom domain**, enter `app.oxivhr.com` and continue. Cloudflare then shows one DNS record to add:
 
-**5. Sign in** at https://app.oxiv.in with `ADMIN_EMAIL` and `ADMIN_PASSWORD`, then change the password under **My account**. That variable is only used while there are no users, so you can delete it afterwards. Open **Settings** in the app to enter the company GSTIN, address, bank details and invoice prefixes.
+- **If oxivhr.com is already in your Cloudflare account**, it adds the record for you.
+- **If oxivhr.com is managed somewhere else** (GoDaddy, Hostinger, Google…), log in there and add a **CNAME** record: name `app`, value `oxiv-workspace.pages.dev` (the address Cloudflare shows). Leave all other records alone.
+
+Within a few minutes to an hour, the domain shows **Active** and HTTPS works.
+
+A sub-address is the safe choice because your company email (@oxivhr.com) runs on the main domain. To use the bare `oxivhr.com` instead, the whole domain must be moved to Cloudflare (**Add a domain**, then change the nameservers at your registrar). Before switching, check that Cloudflare copied the **MX** and **TXT** records, or company email will stop.
+
+**5. Sign in** at https://app.oxivhr.com with `ADMIN_EMAIL` and `ADMIN_PASSWORD`, then change the password under **My account**. That variable is only used while there are no users, so you can delete it afterwards. Open **Settings** in the app to enter the company GSTIN, address, bank details and invoice prefixes.
 
 Good to know:
 
@@ -97,7 +104,7 @@ The app can email you each time someone signs in (who, when, device and approxim
 3. In Cloudflare, open the Pages project → **Settings → Variables and secrets → Add**. Name it `RESEND_API_KEY`, paste the key, choose **Secret** (encrypted), and save. Then **Deployments → ⋯ → Retry deployment**.
 4. In the app, open **Settings → Edit settings**, enter your email under **Send sign-in alerts to**, save, and click **Send test email**.
 
-Until you verify a domain, Resend only delivers to the address you signed up with. To send alerts to other people too, add `oxiv.in` under **Domains** in Resend (it can add the DNS records in Cloudflare for you), then add the variable `MAIL_FROM` = `Oxiv Workspace <alerts@oxiv.in>` and redeploy.
+Until you verify a domain, Resend only delivers to the address you signed up with. To send alerts to other people too, add `oxivhr.com` under **Domains** in Resend and add the DNS records it shows (they sit on their own sub-names, so your existing company email is not affected). Then add the variable `MAIL_FROM` = `Oxiv Workspace <alerts@oxivhr.com>` and redeploy.
 
 On your own server, add `RESEND_API_KEY=...` (and optionally `MAIL_FROM=...`) to `/etc/oxiv/oxiv.env` and run `systemctl restart oxiv`.
 
@@ -109,7 +116,7 @@ The same code also runs on any server with Node.js. For example, a **DigitalOcea
 2. Open the server's console and run:
    ```bash
    curl -fsSLO https://raw.githubusercontent.com/udayk2111/oxiv/claude/cool-johnson-fy89ue/crm/deploy/setup.sh
-   bash setup.sh app.oxiv.in you@example.com
+   bash setup.sh app.oxivhr.com you@example.com
    ```
    This installs Node.js 22, Caddy (automatic HTTPS), the app as a service that starts on boot, a firewall, and a daily database backup. At the end it prints the address and the first admin password.
 3. To install a newer version later, run `oxiv-update` on the server. It backs up the database first.
@@ -133,10 +140,10 @@ The data lives in `/var/lib/oxiv`, the settings in `/etc/oxiv/oxiv.env`, and `jo
 
 ## Connect the website
 
-In the website's `app.js`, set the app's address:
+The website (oxiv.in) can feed this app. In the website's `app.js`, set the app's address:
 
 ```js
-const CRM_API_BASE = 'https://app.oxiv.in';
+const CRM_API_BASE = 'https://app.oxivhr.com';
 ```
 
 Then:

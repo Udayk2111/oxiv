@@ -220,7 +220,7 @@ async function settingsPage(view) {
           <p>To get an email whenever someone signs in, add a <code>RESEND_API_KEY</code> in the app's hosting settings
           (Cloudflare: Settings → Variables), redeploy, and then enter the addresses above. The README explains the steps.</p>`}</div>
     <div class="card"><h2>Website integration</h2><p>The public website can send applications, staffing requests, job listings and the application tracker straight into this system.
-      Set <code>CRM_API_BASE</code> at the top of the website's <code>app.js</code> to this server's address (for example <code>https://app.oxiv.in</code>).</p></div>`);
+      Set <code>CRM_API_BASE</code> at the top of the website's <code>app.js</code> to this server's address (for example <code>https://app.oxivhr.com</code>).</p></div>`);
   const testBtn = $('[data-test-mail]', view);
   if (testBtn) {
     testBtn.onclick = async () => {
