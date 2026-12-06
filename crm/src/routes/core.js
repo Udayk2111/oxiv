@@ -2,6 +2,7 @@
 import * as A from '../auth.js';
 import * as C from '../constants.js';
 import { getSettings } from '../setup.js';
+import { mailReady, parseRecipients, sendEmail, signInAlert, lockoutAlert, testEmail } from '../mail.js';
 import { HttpError, clean, audit, auditStmt, insert, updateStmt, mustGet, intParam, batch, stmt } from '../util.js';
 
 // Per-IP login attempt limit (per server process / Cloudflare isolate). The per-account
@@ -27,6 +28,18 @@ const userSpec = {
   active: { type: 'bool', default: 1 },
 };
 
+/** Email an alert to the addresses in Settings, in the background. Does nothing if email is not set up. */
+async function alertAdmins(c, message) {
+  if (!mailReady(c.config)) return;
+  let to;
+  try {
+    to = parseRecipients((await getSettings(c.db)).login_alert_emails);
+  } catch {
+    return;
+  }
+  if (to.length) c.defer(sendEmail(c.config, { to, ...message }));
+}
+
 export default function coreRoutes(r) {
   // ---- Auth ----
   r.post('/auth/login', async (c) => {
@@ -35,13 +48,20 @@ export default function coreRoutes(r) {
     if (!(await db.get('SELECT 1 FROM users LIMIT 1'))) {
       throw new HttpError(503, c.setup.problem || 'No admin account yet. Set ADMIN_EMAIL and ADMIN_PASSWORD, then restart.');
     }
-    const user = await A.login(db, c.body?.email, c.body?.password, config);
+    let user;
+    try {
+      user = await A.login(db, c.body?.email, c.body?.password, config);
+    } catch (e) {
+      if (e.lockedUser) await alertAdmins(c, lockoutAlert(e.lockedUser, c));
+      throw e;
+    }
     const { token, expires } = await A.createSession(db, user.id);
     await batch(db, [
       stmt('DELETE FROM sessions WHERE expires_at < ?', new Date().toISOString()),
       auditStmt(user.id, 'login', 'user', user.id),
     ]);
     c.setCookie(A.sessionCookie(token, expires, config.secureCookies));
+    await alertAdmins(c, signInAlert(user, c));
     return { ok: true };
   });
 
@@ -124,7 +144,19 @@ export default function coreRoutes(r) {
   });
 
   // ---- Settings ----
-  r.get('/settings', A.requireUser, (c) => getSettings(c.db));
+  r.get('/settings', A.requireUser, async (c) => ({ ...(await getSettings(c.db)), email_ready: mailReady(c.config) }));
+
+  r.post('/settings/test-email', A.requirePerm('settings:write'), async (c) => {
+    if (!mailReady(c.config)) throw new HttpError(400, 'Email is not set up yet: add RESEND_API_KEY to the app settings (see README), then redeploy.');
+    const to = parseRecipients((await getSettings(c.db)).login_alert_emails);
+    if (!to.length) throw new HttpError(400, 'First add at least one address under "Send sign-in alerts to" and save.');
+    try {
+      await sendEmail(c.config, { to, ...testEmail(c) });
+    } catch (e) {
+      throw new HttpError(502, e.message);
+    }
+    return { ok: true, to };
+  });
 
   r.put('/settings', A.requirePerm('settings:write'), async (c) => {
     const { db } = c;
@@ -133,6 +165,7 @@ export default function coreRoutes(r) {
     for (const [k, v] of Object.entries(c.body || {})) {
       if (k in current) changes[k] = v == null ? '' : String(v).slice(0, 2000);
     }
+    if ('login_alert_emails' in changes) changes.login_alert_emails = parseRecipients(changes.login_alert_emails).join(', ');
     const gst = Number(changes.gst_rate ?? current.gst_rate);
     if (!Number.isFinite(gst) || gst < 0 || gst > 50) throw new HttpError(400, 'GST rate must be between 0 and 50');
     await batch(db, [

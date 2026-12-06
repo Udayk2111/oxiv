@@ -119,7 +119,9 @@ export async function login(db, email, password, config) {
     const failed = user.failed_logins + 1;
     const lock = failed >= MAX_FAILED ? new Date(Date.now() + LOCK_MINUTES * 6e4).toISOString() : null;
     await db.run('UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?', lock ? 0 : failed, lock, user.id);
-    throw fail();
+    const err = fail();
+    if (lock) err.lockedUser = user; // lets the caller send a lockout alert
+    throw err;
   }
   if (needsRehash(user.password_hash, config)) {
     await db.run('UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = NULL WHERE id = ?',

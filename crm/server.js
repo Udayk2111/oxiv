@@ -44,6 +44,9 @@ const config = {
   adminEmail: env.ADMIN_EMAIL || 'admin@oxivhr.com',
   adminPassword,
   legacyVerify,
+  resendApiKey: env.RESEND_API_KEY,
+  mailFrom: env.MAIL_FROM,
+  resendApiUrl: env.RESEND_API_URL, // for testing only
 };
 const api = createHandler({ db, files: folderFiles(path.join(dataDir, 'resumes')), config });
 

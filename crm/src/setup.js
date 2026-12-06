@@ -4,7 +4,7 @@ import { SCHEMA } from './schema.js';
 import { hashPassword, validatePassword } from './auth.js';
 import { stmt } from './util.js';
 
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3'; // raise when tables or default settings change
 
 export const DEFAULT_SETTINGS = {
   company_name: 'Oxiv HR & Recruitment Services',
@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS = {
   gst_rate: '18',
   bank_details: '',
   default_fee_percent: '8.33',
+  login_alert_emails: '',
 };
 
 /** Split a SQL script into statements (the schema has no semicolons inside strings). */

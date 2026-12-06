@@ -18,7 +18,7 @@ It replaces the old `admin.html` portal, whose data lived in each person's brows
 | **Invoices** | Choose per invoice: **GST tax invoice** (CGST+SGST within the state, IGST outside it, e.g. `OXIV/2026-27/0001`) or **regular invoice** with no GST and its own number series (e.g. `OXIV-INV/2026-27/0001`). Amount in words, print/save as PDF, payment tracking and overdue alerts |
 | **Productivity** | Recruiters log daily calls; the team daily report adds candidates added, submissions and interviews automatically |
 | **Reports** | Recruiter scorecard, funnel and source effectiveness, time to fill, sales win rates, top clients, lost reasons |
-| **Security** | Individual logins, hashed passwords, lockout after 5 failed attempts, role permissions, audit log of every change |
+| **Security** | Individual logins, hashed passwords, lockout after 5 failed attempts, email alert on every sign-in, role permissions, audit log of every change |
 
 ### Roles
 
@@ -88,6 +88,19 @@ Good to know:
 
 To try the Cloudflare version on your computer, run `npm run cf:dev` (downloads Cloudflare's `wrangler` tool) and open http://localhost:8788.
 
+## Email alerts for every sign-in
+
+The app can email you each time someone signs in (who, when, device and approximate location), and when an account is locked after 5 wrong passwords. It sends email through **Resend** (resend.com), which is free for up to 3,000 emails a month (100 a day).
+
+1. Sign up at **resend.com** using the email address that should receive the alerts.
+2. In Resend, open **API Keys → Create API key**, give it *Sending access*, and copy the key (it starts with `re_`).
+3. In Cloudflare, open the Pages project → **Settings → Variables and secrets → Add**. Name it `RESEND_API_KEY`, paste the key, choose **Secret** (encrypted), and save. Then **Deployments → ⋯ → Retry deployment**.
+4. In the app, open **Settings → Edit settings**, enter your email under **Send sign-in alerts to**, save, and click **Send test email**.
+
+Until you verify a domain, Resend only delivers to the address you signed up with. To send alerts to other people too, add `oxiv.in` under **Domains** in Resend (it can add the DNS records in Cloudflare for you), then add the variable `MAIL_FROM` = `Oxiv Workspace <alerts@oxiv.in>` and redeploy.
+
+On your own server, add `RESEND_API_KEY=...` (and optionally `MAIL_FROM=...`) to `/etc/oxiv/oxiv.env` and run `systemctl restart oxiv`.
+
 ## Or run it on your own server
 
 The same code also runs on any server with Node.js. For example, a **DigitalOcean server in Bangalore** (Ubuntu 24.04, $6/month), which keeps the data in India:
@@ -109,6 +122,8 @@ The data lives in `/var/lib/oxiv`, the settings in `/etc/oxiv/oxiv.env`, and `jo
 |---|---|---|
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@oxivhr.com` / random (Node) | First admin account, used only while there are no users. On Cloudflare both are required |
 | `PUBLIC_ORIGINS` | `https://oxiv.in`, `https://www.oxiv.in`, `https://oxivhr.com`, `https://www.oxivhr.com` | Websites allowed to send forms to the public API (comma-separated) |
+| `RESEND_API_KEY` | – | Switches on sign-in alert emails (see *Email alerts*). Keep it secret |
+| `MAIL_FROM` | `Oxiv Workspace <onboarding@resend.dev>` | Sender address for emails; use your own domain once it is verified in Resend |
 | `PASSWORD_ITERATIONS` | 20,000 on Cloudflare, 100,000 on Node | Password hashing strength (PBKDF2). Cloudflare's free plan limits processing time per request, which is why its default is lower |
 | `PORT` | `3000` | Node only: port to listen on |
 | `HOST` | all interfaces | Node only: set to `127.0.0.1` behind a reverse proxy |

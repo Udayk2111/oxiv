@@ -107,8 +107,9 @@ async function run(match, c) {
  * Create the request handler.
  *   db:     async database (src/node/sqlite.js or src/cloudflare.js)
  *   files:  file store for resumes ({ put, get, delete })
- *   config: { publicOrigins, secureCookies, passwordIterations, adminEmail, adminPassword, legacyVerify }
- * Returns async (request, { ip }) => Response, for paths under /api/.
+ *   config: { publicOrigins, secureCookies, passwordIterations, adminEmail, adminPassword, legacyVerify,
+ *             resendApiKey, mailFrom }
+ * Returns async (request, { ip, where, waitUntil }) => Response, for paths under /api/.
  */
 export function createHandler({ db, files, config }) {
   const api = new Router();
@@ -127,17 +128,22 @@ export function createHandler({ db, files, config }) {
     return ready;
   };
 
-  function context(request, url, ip, params) {
+  function context(request, url, { ip, where, waitUntil } = {}, params) {
     const headers = new Headers(SECURITY_HEADERS);
     headers.set('Cache-Control', 'no-store');
     return {
-      request, db, files, config, setup, ip: ip || 'unknown', params,
+      request, db, files, config, setup, ip: ip || 'unknown', where: where || '', params,
+      // Run work after the response is sent (e.g. emails); errors are logged, never shown to the user
+      defer: (promise) => {
+        const p = Promise.resolve(promise).catch((e) => console.error(`[background] ${e.message}`));
+        waitUntil?.(p);
+      },
       query: Object.fromEntries(url.searchParams), headers, status: 200, user: null, body: {},
       setCookie: (v) => headers.append('Set-Cookie', v),
     };
   }
 
-  async function handlePublic(request, url, ip) {
+  async function handlePublic(request, url, info) {
     const cors = new Headers(SECURITY_HEADERS);
     const origin = request.headers.get('Origin');
     if (origin && config.publicOrigins.includes(origin)) {
@@ -151,7 +157,7 @@ export function createHandler({ db, files, config }) {
     try {
       const match = pub.match(request.method, url.pathname.slice('/api/public'.length));
       if (!match) throw new HttpError(404, 'Not found');
-      const c = context(request, url, ip, match.params);
+      const c = context(request, url, info, match.params);
       for (const [k, v] of cors) c.headers.set(k, v);
       c.body = await readJson(request, PUBLIC_JSON_LIMIT);
       await prepare();
@@ -161,7 +167,7 @@ export function createHandler({ db, files, config }) {
     }
   }
 
-  async function handleApi(request, url, ip) {
+  async function handleApi(request, url, info) {
     const headers = new Headers(SECURITY_HEADERS);
     try {
       const path = url.pathname.slice('/api'.length);
@@ -172,7 +178,7 @@ export function createHandler({ db, files, config }) {
       if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('X-Oxiv-Request') !== '1') {
         throw new HttpError(403, 'Missing request header');
       }
-      const c = context(request, url, ip, match.params);
+      const c = context(request, url, info, match.params);
       if (path.endsWith('/resume') && request.method === 'PUT') c.raw = await readBody(request, UPLOAD_LIMIT);
       else c.body = await readJson(request, JSON_LIMIT);
       await prepare();
@@ -185,10 +191,11 @@ export function createHandler({ db, files, config }) {
     }
   }
 
-  const handler = async (request, { ip } = {}) => {
+  // info: { ip, where (approximate location, optional), waitUntil (keeps background work alive on Cloudflare) }
+  const handler = async (request, info = {}) => {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/public/')) return handlePublic(request, url, ip);
-    return handleApi(request, url, ip);
+    if (url.pathname.startsWith('/api/public/')) return handlePublic(request, url, info);
+    return handleApi(request, url, info);
   };
   handler.ready = prepare;
   return handler;

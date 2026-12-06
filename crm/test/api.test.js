@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -487,6 +488,93 @@ test('Node: older databases are upgraded, and old passwords still work', { skip:
     assert.match(check.prepare("SELECT password_hash FROM users WHERE email = 'old@test.in'").get().password_hash, /^pbkdf2\$/, 'upgraded at sign-in');
     check.close();
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('email: off by default', async () => {
+  const a = await as('admin@test.in');
+  if (!onNode) return; // the emulator may be started with email settings
+  assert.equal((await a.get('/api/settings')).data.email_ready, false);
+  assert.equal((await a.post('/api/settings/test-email')).status, 400);
+});
+
+test('Node: sign-in and lockout alert emails', { skip: !onNode && 'Node.js only' }, async () => {
+  // A stand-in for the Resend API that records what it receives
+  const received = [];
+  let failNext = false;
+  const fake = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      if (failNext) {
+        failNext = false;
+        res.writeHead(422, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ message: 'The from address is not verified' }));
+      }
+      received.push({ auth: req.headers.authorization, ...JSON.parse(body) });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"id":"x"}');
+    });
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxiv-mail-'));
+  const saved = base;
+  try {
+    base = await startNode(dir, { RESEND_API_KEY: 're_test_key', RESEND_API_URL: `http://127.0.0.1:${fake.address().port}/emails`, MAIL_FROM: 'Oxiv <alerts@oxiv.in>' });
+    const waitFor = async (n) => {
+      for (let i = 0; i < 50 && received.length < n; i++) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(received.length, n);
+    };
+    const admin = client();
+    await admin.login('admin@test.in', 'Passw0rd!');
+    assert.equal(received.length, 0, 'no recipients yet, so no email');
+    assert.equal((await admin.get('/api/settings')).data.email_ready, true);
+    assert.equal((await admin.post('/api/settings/test-email')).status, 400, 'needs recipients first');
+    assert.equal((await admin.put('/api/settings', { login_alert_emails: 'owner@oxiv.in, not-an-email' })).status, 400);
+    const saved1 = await admin.put('/api/settings', { login_alert_emails: 'Owner@Oxiv.in; ops@oxiv.in' });
+    assert.equal(saved1.data.login_alert_emails, 'owner@oxiv.in, ops@oxiv.in');
+
+    // Every successful sign-in sends one email
+    const rec = await admin.post('/api/users', { name: 'Rita <b>R</b>', email: 'rita@test.in', role: 'recruiter', password: 'Passw0rd!' });
+    const r = client();
+    assert.equal((await r.login('rita@test.in', 'Passw0rd!')).status, 200);
+    await waitFor(1);
+    const m = received[0];
+    assert.equal(m.auth, 'Bearer re_test_key');
+    assert.equal(m.from, 'Oxiv <alerts@oxiv.in>');
+    assert.deepEqual(m.to, ['owner@oxiv.in', 'ops@oxiv.in']);
+    assert.match(m.subject, /^Sign-in: Rita <b>R<\/b> \(recruiter\)/);
+    assert.match(m.html, /Rita &lt;b&gt;R&lt;\/b&gt;/, 'names are escaped in the HTML');
+    assert.match(m.text, /Email: rita@test\.in/);
+    assert.match(m.text, /Time: .* IST/);
+
+    // Wrong passwords send nothing until the account locks; then one lockout email
+    const x = client();
+    for (let i = 0; i < 4; i++) await x.login('rita@test.in', 'wrong1234');
+    await new Promise((res) => setTimeout(res, 200));
+    assert.equal(received.length, 1);
+    await x.login('rita@test.in', 'wrong1234');
+    await waitFor(2);
+    assert.match(received[1].subject, /^Account locked: rita@test\.in/);
+    assert.equal((await x.login('nobody@test.in', 'wrong1234')).status, 401);
+
+    // Test email, and a clear message when the email service refuses
+    assert.equal((await admin.post('/api/settings/test-email')).status, 200);
+    await waitFor(3);
+    assert.match(received[2].subject, /^Test email/);
+    failNext = true;
+    const bad = await admin.post('/api/settings/test-email');
+    assert.equal(bad.status, 502);
+    assert.match(bad.data.error, /not verified/);
+
+    // A failing email never blocks sign-in
+    failNext = true;
+    assert.equal((await client().login('admin@test.in', 'Passw0rd!')).status, 200);
+    assert.ok(rec.data.id);
+  } finally {
+    base = saved;
+    fake.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

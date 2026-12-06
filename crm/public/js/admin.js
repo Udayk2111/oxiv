@@ -206,11 +206,31 @@ async function settingsPage(view) {
     { name: 'gst_rate', label: 'GST rate (%)', type: 'number', step: '0.01', required: true },
     { name: 'default_fee_percent', label: 'Default placement fee (% of annual CTC)', type: 'number', step: '0.01' },
     { name: 'bank_details', label: 'Bank details (printed on invoices)', type: 'textarea', full: true, rows: 3 },
+    { name: 'login_alert_emails', label: 'Send sign-in alerts to (emails, comma-separated)', full: true },
   ];
   view.innerHTML = String(html`<div class="page-head"><h1>Settings</h1></div><div class="card"><button class="btn primary" data-edit>Edit settings</button>
     <dl class="facts" style="margin-top:16px">${fields.map((f) => html`<dt>${f.label}</dt><dd style="white-space:pre-wrap">${s[f.name] || '—'}</dd>`)}</dl></div>
+    <div class="card"><h2>Email alerts</h2>
+      ${s.email_ready
+        ? html`<p><span class="pill green">Email is set up</span></p>
+          <p>An email goes to <b>${s.login_alert_emails || '(no one yet – add addresses with Edit settings)'}</b> every time someone signs in,
+          and when an account is locked after 5 wrong passwords.</p>
+          <button class="btn" data-test-mail>Send test email</button>`
+        : html`<p><span class="pill amber">Not set up</span></p>
+          <p>To get an email whenever someone signs in, add a <code>RESEND_API_KEY</code> in the app's hosting settings
+          (Cloudflare: Settings → Variables), redeploy, and then enter the addresses above. The README explains the steps.</p>`}</div>
     <div class="card"><h2>Website integration</h2><p>The public website can send applications, staffing requests, job listings and the application tracker straight into this system.
-      Set <code>CRM_API_BASE</code> at the top of the website's <code>app.js</code> to this server's address (for example <code>https://app.oxivhr.com</code>).</p></div>`);
+      Set <code>CRM_API_BASE</code> at the top of the website's <code>app.js</code> to this server's address (for example <code>https://app.oxiv.in</code>).</p></div>`);
+  const testBtn = $('[data-test-mail]', view);
+  if (testBtn) {
+    testBtn.onclick = async () => {
+      testBtn.disabled = true;
+      try {
+        const r = await POST('/settings/test-email');
+        toast(`Test email sent to ${r.to.join(', ')}`);
+      } catch (e) { toast(e.message, 'error'); } finally { testBtn.disabled = false; }
+    };
+  }
   $('[data-edit]', view).onclick = async () => {
     if (await formModal({ title: 'Edit settings', fields, values: s, wide: true, onSubmit: (d) => PUT('/settings', d) })) {
       state.settings = await GET('/settings');
