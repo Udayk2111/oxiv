@@ -570,3 +570,44 @@ body.admin-dark-theme {
     font-size: 13px; font-weight: 600;
     box-shadow: var(--shadow-glass);
 }
+
+/* Login feedback */
+.auth-hint:empty { display: none; }
+#authMessage { color: #f87171; font-weight: 600; }
+
+/* Layout helpers (replace former inline styles) */
+.overview-lists { grid-template-columns: 1fr 1fr; margin-top: 30px; gap: 24px; }
+.spaced { margin-top: 24px; }
+.spaced-form { margin-top: 16px; }
+.push-right { margin-left: auto; }
+.muted-text { color: var(--text-muted); margin-bottom: 20px; }
+.muted-small { font-size: 12px; color: var(--text-muted); }
+.export-actions { margin-top: 24px; display: flex; gap: 16px; flex-wrap: wrap; }
+.export-actions label { cursor: pointer; }
+.empty-cell { text-align: center; padding: 30px; color: var(--text-muted); }
+.notes-cell { font-size: 12px; max-width: 260px; white-space: pre-wrap; }
+.action-cell { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.calls-value { color: var(--color-cyan); font-size: 16px; }
+.data-table a { color: inherit; }
+.btn-danger { color: #ef4444; border-color: rgba(239, 68, 68, 0.4); }
+#syncSheetBtn { color: #10b981; border-color: #10b981; }
+.stage-select {
+    background: var(--bg-dark);
+    color: #fff;
+    border: 1px solid var(--border-color);
+    padding: 4px 8px;
+    border-radius: 4px;
+}
+button:disabled, select:disabled { opacity: 0.6; cursor: wait; }
+.toast-error { border-left-color: #ef4444 !important; }
+
+/* Recruiters don't get bulk export */
+body.role-employee .admin-only { display: none; }
+
+@media (max-width: 900px) {
+    .admin-wrapper { flex-direction: column; }
+    .admin-sidebar { position: static; width: 100%; height: auto; }
+    .admin-main { margin-left: 0; }
+    .overview-lists { grid-template-columns: 1fr; }
+    .admin-topbar { flex-wrap: wrap; gap: 12px; }
+}

@@ -1,558 +1,553 @@
 /* ==========================================================================
-   Oxiv HR & Recruitment Services - Official Website JavaScript Engine
-   Includes Dental Vacancies, Google Sheets Auto-Sync & Instant Email Alerts
+   Oxiv HR - Public website script
    ========================================================================== */
 
-// --- CONFIGURATION & GOOGLE SHEETS WEBHOOK URL ---
-// Configured with user's official production Webhook endpoint
-let GOOGLE_WEBHOOK_URL = localStorage.getItem('oxiv_webhook_url') || 'https://script.google.com/macros/s/AKfycbwWauULexDVgJqAklqaKFd_Nofj4D_JalY1jbiVc3zpGUc5U2_sEgh0mNM-3IdstpKEww/exec';
+const CONFIG = window.OXIV_CONFIG || {};
+const API_URL = CONFIG.API_URL || '';
+const WHATSAPP_NUMBER = CONFIG.WHATSAPP_NUMBER || '918985348506';
+const MAX_RESUME_MB = 5;
 
-// --- SEED JOB OPENINGS DATA (Healthcare & Dental) ---
-const JOB_OPENINGS = [
-    {
-        id: 'job-d1',
-        title: 'BDS Resident Dental Surgeon',
-        category: 'dental',
-        hospital: 'Dantam Dental Clinics',
-        location: 'Gachibowli, Hyderabad',
-        experience: '1 - 4 Years',
-        salary: '₹40,000 - ₹60,000 / month',
-        shifts: 'Clinic OPD Hours',
-        qualification: 'BDS with DCI State Registration',
-        urgent: true
-    },
-    {
-        id: 'job-d2',
-        title: 'MDS Endodontist Specialist',
-        category: 'dental',
-        hospital: 'Galaxy Dental',
-        location: 'Jubilee Hills, Hyderabad',
-        experience: '3 - 8 Years',
-        salary: '₹75,000 - ₹1,20,000 / month',
-        shifts: 'Consultation Hours',
-        qualification: 'MDS Endodontics / Conservative Dentistry',
-        urgent: true
-    },
-    {
-        id: 'job-d3',
-        title: 'Chairside Dental Assistant (Payroll)',
-        category: 'dental',
-        hospital: 'National Dental Clinic',
-        location: 'Madhapur, Hyderabad',
-        experience: '1 - 3 Years',
-        salary: '₹22,000 - ₹32,000 / month',
-        shifts: 'Oxiv Managed Payroll',
-        qualification: 'Diploma in Dental Hygiene / Assisting',
-        urgent: false
-    },
-    {
-        id: 'job-1',
-        title: 'ICU Staff Nurse (Payroll Staffing)',
-        category: 'nursing',
-        hospital: 'Care Hospitals',
-        location: 'Gachibowli, Hyderabad',
-        experience: '2 - 5 Years',
-        salary: '₹30,000 - ₹45,000 / month',
-        shifts: 'Oxiv Managed Payroll',
-        qualification: 'B.Sc Nursing / GNM with TSNC Registration',
-        urgent: true
-    },
-    {
-        id: 'job-2',
-        title: 'Resident Medical Officer (RMO)',
-        category: 'doctors',
-        hospital: 'Apollo Hospitals',
-        location: 'Jubilee Hills, Hyderabad',
-        experience: '1 - 4 Years',
-        salary: '₹65,000 - ₹90,000 / month',
-        shifts: 'Night / Day Duty Shifts',
-        qualification: 'MBBS with Medical Council Registration',
-        urgent: true
-    },
-    {
-        id: 'job-3',
-        title: 'CT / MRI Radiology Technologist',
-        category: 'technicians',
-        hospital: 'AIG Hospitals',
-        location: 'Gachibowli, Hyderabad',
-        experience: '2 - 6 Years',
-        salary: '₹35,000 - ₹50,000 / month',
-        shifts: 'General Shift',
-        qualification: 'B.Sc Radiography & Imaging Technology',
-        urgent: false
-    }
+// Shown if the live job list from the Google Sheet ("Jobs" tab) can't be loaded.
+const FALLBACK_JOBS = [
+    { title: 'Resident Medical Officer (RMO)', category: 'doctors', hospital: 'Tertiary Care Hospital', location: 'Jubilee Hills, Hyderabad', experience: '1 - 4 Years', salary: '₹65,000 - ₹90,000 / month', shifts: 'Day / Night Rotation', qualification: 'MBBS with Medical Council Registration', urgent: true },
+    { title: 'ICU Staff Nurse', category: 'nursing', hospital: 'Multi-specialty Hospital', location: 'Gachibowli, Hyderabad', experience: '2 - 5 Years', salary: '₹30,000 - ₹45,000 / month', shifts: 'Oxiv Managed Payroll', qualification: 'B.Sc Nursing / GNM with Nursing Council Registration', urgent: true },
+    { title: 'BDS Resident Dental Surgeon', category: 'dental', hospital: 'Multi-chair Dental Clinic', location: 'Gachibowli, Hyderabad', experience: '1 - 4 Years', salary: '₹40,000 - ₹60,000 / month', shifts: 'Clinic OPD Hours', qualification: 'BDS with State Dental Council Registration', urgent: true },
+    { title: 'MDS Endodontist', category: 'dental', hospital: 'Specialty Dental Centre', location: 'Jubilee Hills, Hyderabad', experience: '3 - 8 Years', salary: '₹75,000 - ₹1,20,000 / month', shifts: 'Consultation Hours', qualification: 'MDS Endodontics / Conservative Dentistry', urgent: false },
+    { title: 'CT / MRI Technologist', category: 'technicians', hospital: 'Super-specialty Hospital', location: 'Gachibowli, Hyderabad', experience: '2 - 6 Years', salary: '₹35,000 - ₹50,000 / month', shifts: 'General Shift', qualification: 'B.Sc Radiography & Imaging Technology', urgent: false },
+    { title: 'Chairside Dental Assistant', category: 'dental', hospital: 'Dental Clinic Chain', location: 'Madhapur, Hyderabad', experience: '1 - 3 Years', salary: '₹22,000 - ₹32,000 / month', shifts: 'Oxiv Managed Payroll', qualification: 'Diploma in Dental Hygiene / Assisting', urgent: false }
 ];
 
-// --- SEED TRACKER DATABASE (For Candidate Application Lookup) ---
-const TRACKER_DB = {
-    '8309972506': {
-        name: 'Dr. Ananya Sharma',
-        role: 'BDS Resident Dental Surgeon',
-        hospital: 'Dantam Dental Clinics - Gachibowli',
-        appId: 'OXIV-2026-881',
-        appliedDate: '28 July 2026',
-        currentStageStep: 4, // 1: Screening, 2: Shortlisted, 3: Interview, 4: Selected, 5: Joined
-        statusTitle: 'Selected & Offer Issued',
-        statusDetail: 'Congratulations! You have been selected for Permanent Placement at Dantam Dental Clinics.'
-    },
-    '8985348506': {
-        name: 'Dr. Vikram Reddy',
-        role: 'Resident Medical Officer (RMO)',
-        hospital: 'Care Hospitals - Gachibowli',
-        appId: 'OXIV-2026-904',
-        appliedDate: '29 July 2026',
-        currentStageStep: 3,
-        statusTitle: 'Client Interview Scheduled',
-        statusDetail: 'Interview scheduled tomorrow at Care Hospitals Gachibowli. Reporting time: 10:30 AM.'
-    }
-};
+let jobs = FALLBACK_JOBS;
+let activeCategory = 'all';
+let lastFocused = null;
 
-// --- INITIALIZATION ON DOM READY ---
 document.addEventListener('DOMContentLoaded', () => {
-    initNavigation();
-    renderJobs('all');
-    initJobCategoryTabs();
+    initHeader();
+    initReveal();
+    initApplyTabs();
+    initJobFilters();
     initModals();
     initForms();
-    initTracker();
-    initHeroSearch();
-    initWebhookModal();
+    renderJobs();
+    loadLiveJobs();
+    const year = document.getElementById('footerYear');
+    if (year) year.textContent = new Date().getFullYear();
 });
 
-// --- NAVIGATION LOGIC ---
-function initNavigation() {
-    const mobileToggle = document.getElementById('mobileToggle');
-    const navLinks = document.getElementById('navLinks');
+/* ---------------------------------------------------------- helpers -- */
 
-    if (mobileToggle && navLinks) {
-        mobileToggle.addEventListener('click', () => {
-            navLinks.classList.toggle('show');
-        });
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+
+function normalizePhone(value) {
+    let digits = String(value || '').replace(/\D/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+    if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+    return /^[6-9]\d{9}$/.test(digits) ? digits : '';
+}
+
+function whatsappLink(text) {
+    return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`;
+}
+
+function val(id) {
+    const node = document.getElementById(id);
+    return node ? node.value.trim() : '';
+}
+
+/* ----------------------------------------------------------- header -- */
+
+function initHeader() {
+    const header = document.getElementById('siteHeader');
+    const toggle = document.getElementById('menuToggle');
+    const nav = document.getElementById('mainNav');
+
+    const onScroll = () => header?.classList.toggle('scrolled', window.scrollY > 8);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+
+    const closeMenu = () => {
+        nav?.classList.remove('open');
+        toggle?.setAttribute('aria-expanded', 'false');
+        toggle?.setAttribute('aria-label', 'Open menu');
+    };
+    toggle?.addEventListener('click', () => {
+        const open = nav.classList.toggle('open');
+        toggle.setAttribute('aria-expanded', String(open));
+        toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+    });
+    nav?.addEventListener('click', e => { if (e.target.closest('a')) closeMenu(); });
+
+    // Highlight the nav link for the section on screen.
+    const links = [...document.querySelectorAll('.main-nav > a[href^="#"]')];
+    const sections = links.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+    if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver(entries => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + entry.target.id));
+                }
+            });
+        }, { rootMargin: '-45% 0px -50% 0px' });
+        sections.forEach(s => io.observe(s));
     }
+}
 
-    // Smooth scroll for nav items
-    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-        anchor.addEventListener('click', function(e) {
-            const targetId = this.getAttribute('href');
-            if (targetId === '#') return;
-            
-            const targetEl = document.querySelector(targetId);
-            if (targetEl) {
-                e.preventDefault();
-                if (navLinks) navLinks.classList.remove('show');
-                
-                // Active class update
-                document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
-                if (this.classList.contains('nav-item')) this.classList.add('active');
-
-                targetEl.scrollIntoView({ behavior: 'smooth' });
+function initReveal() {
+    const items = document.querySelectorAll('.reveal');
+    if (!('IntersectionObserver' in window)) {
+        items.forEach(i => i.classList.add('in'));
+        return;
+    }
+    const io = new IntersectionObserver(entries => {
+        entries.forEach(entry => {
+            if (entry.isIntersecting) {
+                entry.target.classList.add('in');
+                io.unobserve(entry.target);
             }
         });
+    }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
+    items.forEach(i => io.observe(i));
+}
+
+/* ------------------------------------------------------- apply tabs -- */
+
+function setApplyTab(tab) {
+    ['candidate', 'employer'].forEach(name => {
+        const btn = document.getElementById(`tab-${name}`);
+        const panel = document.getElementById(`panel-${name}`);
+        const on = name === tab;
+        btn?.classList.toggle('active', on);
+        btn?.setAttribute('aria-selected', String(on));
+        if (panel) panel.hidden = !on;
     });
 }
 
-// --- RENDER JOBS GRID ---
-function renderJobs(categoryFilter = 'all', searchQuery = '') {
-    const jobsGrid = document.getElementById('jobsGrid');
-    if (!jobsGrid) return;
-
-    let filtered = JOB_OPENINGS.filter(job => {
-        const matchesCategory = (categoryFilter === 'all') || (job.category === categoryFilter);
-        const matchesSearch = !searchQuery || 
-            job.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
-            job.location.toLowerCase().includes(searchQuery.toLowerCase()) || 
-            job.hospital.toLowerCase().includes(searchQuery.toLowerCase());
-        return matchesCategory && matchesSearch;
+function initApplyTabs() {
+    document.addEventListener('click', e => {
+        const trigger = e.target.closest('[data-apply-tab]');
+        if (!trigger) return;
+        setApplyTab(trigger.dataset.applyTab);
+        if (trigger.tagName === 'A') {
+            e.preventDefault();
+            // On small screens jump straight to the form switcher; on desktop show the section heading too.
+            const target = window.innerWidth < 900 ? document.querySelector('.apply-switch') : document.getElementById('apply');
+            target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            history.replaceState(null, '', '#apply');
+            // Focus the first field once scrolling has settled (not on touch, to avoid the keyboard jumping up).
+            if (window.matchMedia('(hover: hover)').matches) {
+                setTimeout(() => {
+                    document.querySelector(`#panel-${trigger.dataset.applyTab} input:not(.hp-field):not([type="radio"])`)?.focus({ preventScroll: true });
+                }, 600);
+            }
+        }
     });
 
-    if (filtered.length === 0) {
-        jobsGrid.innerHTML = `
-            <div style="grid-column: 1/-1; text-align: center; padding: 40px; background: #ffffff; border-radius: 16px; border: 1px dashed var(--border-light);">
-                <h3>No Vacancies Found</h3>
-                <p style="color: var(--text-muted); margin-top: 8px;">Try searching for a different role or location, or submit your resume directly for upcoming opportunities.</p>
-                <button class="btn btn-primary" style="margin-top: 16px;" onclick="openModal('candidateModal')">Submit Resume Now</button>
-            </div>
-        `;
+    // Arrow-key support for the tab switcher.
+    document.querySelector('.apply-switch')?.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        const next = document.getElementById('tab-candidate').classList.contains('active') ? 'employer' : 'candidate';
+        setApplyTab(next);
+        document.getElementById(`tab-${next}`).focus();
+    });
+}
+
+/* ------------------------------------------------------------- jobs -- */
+
+async function loadLiveJobs() {
+    if (!API_URL) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+        const res = await fetch(`${API_URL}?action=jobs`, { signal: controller.signal });
+        const data = await res.json();
+        if (data && data.status === 'success' && Array.isArray(data.jobs) && data.jobs.length) {
+            jobs = data.jobs;
+            renderJobs();
+        }
+    } catch (err) {
+        // Keep the built-in list.
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function renderJobs() {
+    const grid = document.getElementById('jobsGrid');
+    if (!grid) return;
+    const list = jobs.filter(job => activeCategory === 'all' || job.category === activeCategory);
+    grid.replaceChildren();
+
+    if (!list.length) {
+        const empty = el('div', 'jobs-empty');
+        empty.append(el('h3', '', 'No openings in this category right now'), el('p', '', 'New requirements come in every week. Share your details and we will call you.'));
+        const link = el('a', 'btn btn-primary', 'Send my details');
+        link.href = '#apply';
+        link.dataset.applyTab = 'candidate';
+        empty.append(link);
+        grid.append(empty);
         return;
     }
 
-    jobsGrid.innerHTML = filtered.map(job => `
-        <div class="job-card">
-            <div>
-                ${job.urgent ? '<span class="job-badge">Urgent Requirement</span>' : '<span class="job-badge" style="background: rgba(0,59,100,0.1); color: var(--color-navy);">Full Time</span>'}
-                <h3 class="job-title">${job.title}</h3>
-                <div class="job-meta">
-                    <span>🏥 ${job.hospital}</span>
-                    <span>📍 ${job.location}</span>
-                </div>
-                <div class="job-details-list">
-                    <div><strong>Exp:</strong> ${job.experience}</div>
-                    <div><strong>Qualification:</strong> ${job.qualification}</div>
-                    <div><strong>Shifts:</strong> ${job.shifts}</div>
-                </div>
-            </div>
-            <div class="job-card-footer">
-                <div class="job-salary">${job.salary}</div>
-                <button class="btn btn-outline" onclick="openJobApplyModal('${job.id}', '${job.title}')">Quick Apply</button>
-            </div>
-        </div>
-    `).join('');
-}
+    list.forEach(job => {
+        const card = el('article', 'job-card');
 
-// --- JOB CATEGORY TABS ---
-function initJobCategoryTabs() {
-    const tabs = document.querySelectorAll('#jobCategoryTabs .tab-btn');
-    tabs.forEach(tab => {
-        tab.addEventListener('click', function() {
-            tabs.forEach(t => t.classList.remove('active'));
-            this.classList.add('active');
-            const category = this.dataset.category;
-            renderJobs(category);
+        const top = el('div', 'job-top');
+        top.append(el('h3', 'job-title', job.title), el('span', job.urgent ? 'job-badge' : 'job-badge job-badge-muted', job.urgent ? 'Urgent' : 'Full time'));
+
+        const meta = el('div', 'job-meta');
+        if (job.hospital) meta.append(el('span', '', `🏥 ${job.hospital}`));
+        if (job.location) meta.append(el('span', '', `📍 ${job.location}`));
+
+        const details = el('div', 'job-details');
+        [['Experience', job.experience], ['Qualification', job.qualification], ['Shift', job.shifts]].forEach(([label, value]) => {
+            if (!value) return;
+            const row = el('div');
+            row.append(el('strong', '', `${label}: `), document.createTextNode(value));
+            details.append(row);
         });
+
+        const footer = el('div', 'job-footer');
+        const apply = el('button', 'btn btn-primary btn-sm', 'Apply');
+        apply.type = 'button';
+        apply.addEventListener('click', () => openJobApply(job));
+        footer.append(el('span', 'job-salary', job.salary || ''), apply);
+
+        card.append(top, meta, details, footer);
+        grid.append(card);
     });
 }
 
-// --- HERO SEARCH ---
-function initHeroSearch() {
-    const heroSearchBtn = document.getElementById('heroSearchBtn');
-    const heroSearchInput = document.getElementById('heroSearchInput');
-    const heroLocationSelect = document.getElementById('heroLocationSelect');
-
-    if (heroSearchBtn) {
-        heroSearchBtn.addEventListener('click', () => {
-            const query = heroSearchInput.value.trim();
-            const location = heroLocationSelect.value;
-            const fullSearch = (query + ' ' + location).trim();
-
-            renderJobs('all', fullSearch);
-            
-            const jobsSection = document.getElementById('jobs');
-            if (jobsSection) jobsSection.scrollIntoView({ behavior: 'smooth' });
+function initJobFilters() {
+    const buttons = document.querySelectorAll('#jobFilters button');
+    buttons.forEach(btn => btn.addEventListener('click', () => {
+        buttons.forEach(b => {
+            b.classList.toggle('active', b === btn);
+            b.setAttribute('aria-pressed', String(b === btn));
         });
-    }
+        activeCategory = btn.dataset.category;
+        renderJobs();
+    }));
 }
 
-// --- MODAL CONTROLS ---
+/* ----------------------------------------------------------- modals -- */
+
 function initModals() {
-    const candBtn = document.getElementById('openCandidateModalBtn');
-    const footerCandBtn = document.getElementById('footerSubmitResume');
-    if (candBtn) candBtn.addEventListener('click', () => openModal('candidateModal'));
-    if (footerCandBtn) footerCandBtn.addEventListener('click', (e) => { e.preventDefault(); openModal('candidateModal'); });
-
-    const empBtn = document.getElementById('openEmployerModalBtn');
-    if (empBtn) empBtn.addEventListener('click', () => openEmployerModalWithType('Permanent Placement'));
-
-    document.getElementById('closeCandidateModal')?.addEventListener('click', () => closeModal('candidateModal'));
-    document.getElementById('closeEmployerModal')?.addEventListener('click', () => closeModal('employerModal'));
-    document.getElementById('closeJobApplyModal')?.addEventListener('click', () => closeModal('jobApplyModal'));
-    document.getElementById('closeWebhookModal')?.addEventListener('click', () => closeModal('webhookModal'));
-
-    document.querySelectorAll('.modal-overlay').forEach(modal => {
-        modal.addEventListener('click', (e) => {
-            if (e.target === modal) closeModal(modal.id);
-        });
+    document.addEventListener('click', e => {
+        if (e.target.closest('[data-close-modal]')) {
+            closeModal(e.target.closest('.modal').id);
+        } else if (e.target.classList.contains('modal')) {
+            closeModal(e.target.id);
+        }
+    });
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        const open = document.querySelector('.modal:not(.hidden)');
+        if (open) closeModal(open.id);
     });
 }
 
-function openModal(modalId) {
-    const modal = document.getElementById(modalId);
-    if (modal) modal.classList.remove('hidden');
+function openModal(id) {
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    lastFocused = document.activeElement;
+    modal.classList.remove('hidden');
+    document.body.classList.add('modal-open');
+    modal.querySelector('input:not(.hp-field), button')?.focus();
 }
 
-function closeModal(modalId) {
-    const modal = document.getElementById(modalId);
-    if (modal) modal.classList.add('hidden');
+function closeModal(id) {
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    modal.classList.add('hidden');
+    document.body.classList.remove('modal-open');
+    lastFocused?.focus?.({ preventScroll: true });
 }
 
-function openEmployerModalWithType(placementType) {
-    const select = document.getElementById('modPlacementType');
-    const headerTitle = document.getElementById('modEmployerHeaderTitle');
-    
-    if (select) select.value = placementType;
-    if (headerTitle) headerTitle.textContent = `Request ${placementType}`;
-
-    openModal('employerModal');
-}
-
-function openJobApplyModal(jobId, jobTitle) {
-    document.getElementById('applyJobId').value = jobId;
-    document.getElementById('jobApplyTitle').textContent = `Apply for ${jobTitle}`;
+function openJobApply(job) {
+    const form = document.getElementById('quickJobApplyForm');
+    form.dataset.jobTitle = job.title;
+    form.dataset.jobPlace = [job.hospital, job.location].filter(Boolean).join(', ');
+    document.getElementById('jobApplyTitle').textContent = job.title;
+    document.getElementById('jobApplySubtitle').textContent = form.dataset.jobPlace;
+    clearErrors(form);
     openModal('jobApplyModal');
 }
 
-// --- WEBHOOK CONFIG MODAL ---
-function initWebhookModal() {
-    const btn = document.getElementById('openWebhookModalBtn');
-    const input = document.getElementById('webhookUrlInput');
-    const form = document.getElementById('webhookConfigForm');
-
-    if (btn) {
-        btn.addEventListener('click', (e) => {
-            e.preventDefault();
-            if (input) input.value = GOOGLE_WEBHOOK_URL;
-            openModal('webhookModal');
-        });
-    }
-
-    if (form) {
-        form.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const url = input.value.trim();
-            GOOGLE_WEBHOOK_URL = url;
-            localStorage.setItem('oxiv_webhook_url', url);
-            showToast('Google Sheets Webhook URL saved successfully!');
-            closeModal('webhookModal');
-        });
-    }
+function showSuccess(text) {
+    document.getElementById('successText').textContent = text;
+    openModal('successModal');
 }
 
-// --- DISPATCH WEBHOOK DATA (TO GOOGLE SHEETS & EMAIL TRIGGER) ---
-function sendToWebhook(payload) {
-    // Local backup storage
-    let localHistory = JSON.parse(localStorage.getItem('oxiv_submissions') || '[]');
-    localHistory.push({ ...payload, timestamp: new Date().toISOString() });
-    localStorage.setItem('oxiv_submissions', JSON.stringify(localHistory));
+/* ------------------------------------------------------- validation -- */
 
-    if (GOOGLE_WEBHOOK_URL) {
-        fetch(GOOGLE_WEBHOOK_URL, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        })
-        .then(() => {
-            console.log('Webhook successfully dispatched to Google Sheet & udaykirancheruku@oxivhr.com.');
-        })
-        .catch(err => {
-            console.error('Webhook error:', err);
-        });
-    }
+function fieldOf(input) {
+    return input.closest('.field');
 }
 
-// --- FORMS SUBMISSION ENGINE ---
+function setError(input, message) {
+    const field = fieldOf(input);
+    if (!field) return;
+    field.classList.add('invalid');
+    let msg = field.querySelector('.field-error');
+    if (!msg) {
+        msg = el('span', 'field-error');
+        msg.id = `${input.id}-error`;
+        msg.setAttribute('role', 'alert');
+        field.append(msg);
+    }
+    msg.textContent = message;
+    input.setAttribute('aria-invalid', 'true');
+    input.setAttribute('aria-describedby', msg.id);
+}
+
+function clearError(input) {
+    const field = fieldOf(input);
+    if (!field) return;
+    field.classList.remove('invalid');
+    field.querySelector('.field-error')?.remove();
+    input.removeAttribute('aria-invalid');
+    input.removeAttribute('aria-describedby');
+}
+
+function clearErrors(form) {
+    form.querySelectorAll('input, select, textarea').forEach(clearError);
+}
+
+function validate(form) {
+    let first = null;
+    form.querySelectorAll('input:not(.hp-field):not([type="radio"]), select, textarea').forEach(input => {
+        clearError(input);
+        const value = input.value.trim();
+        let message = '';
+
+        if (input.required && !value) {
+            message = input.tagName === 'SELECT' ? 'Please choose an option.' : 'This field is required.';
+        } else if (input.type === 'tel' && value) {
+            const phone = normalizePhone(value);
+            if (!phone) message = 'Enter a valid 10-digit mobile number.';
+            else input.value = phone;
+        } else if (input.type === 'email' && value && !input.checkValidity()) {
+            message = 'Enter a valid email address.';
+        } else if (input.type === 'number' && value && !input.checkValidity()) {
+            message = `Enter a number between ${input.min || 0} and ${input.max || 'max'}.`;
+        } else if (input.type === 'file' && input.files[0] && input.files[0].size > MAX_RESUME_MB * 1024 * 1024) {
+            message = `Resume must be smaller than ${MAX_RESUME_MB} MB.`;
+        }
+
+        if (message) {
+            setError(input, message);
+            if (!first) first = input;
+        }
+    });
+
+    if (first) {
+        const details = first.closest('details');
+        if (details) details.open = true;
+        first.focus();
+        return false;
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------ forms -- */
+
 function initForms() {
-    // Candidate Resume Form
-    const candForm = document.getElementById('candidateApplicationForm');
-    if (candForm) {
-        candForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const name = document.getElementById('candFullName').value.trim();
-            const phone = document.getElementById('candPhone').value.trim();
-            const email = document.getElementById('candEmail').value.trim();
-            const specialty = document.getElementById('candSpecialty').value;
-            const experience = document.getElementById('candExperience').value;
-            const location = document.getElementById('candLocation').value.trim();
-            const councilReg = document.getElementById('candCouncilReg').value.trim();
-            const bio = document.getElementById('candBio').value.trim();
+    // Clear an error as soon as the user fixes the field.
+    document.addEventListener('input', e => {
+        if (e.target.matches('input, select, textarea') && fieldOf(e.target)?.classList.contains('invalid')) clearError(e.target);
+    });
+    document.addEventListener('change', e => {
+        if (e.target.matches('select') && fieldOf(e.target)?.classList.contains('invalid')) clearError(e.target);
+    });
 
-            const payload = {
-                type: 'candidate',
-                name, phone, email, specialty, experience, location, councilReg, bio
-            };
+    const resume = document.getElementById('candResume');
+    const resumeText = document.getElementById('candResumeText');
+    resume?.addEventListener('change', () => {
+        const file = resume.files[0];
+        const drop = resume.parentElement.querySelector('.file-drop');
+        clearError(resume);
+        if (!file) {
+            resumeText.textContent = 'Tap to upload your resume';
+            drop.classList.remove('has-file');
+            return;
+        }
+        if (file.size > MAX_RESUME_MB * 1024 * 1024) {
+            setError(resume, `Resume must be smaller than ${MAX_RESUME_MB} MB.`);
+            resume.value = '';
+            return;
+        }
+        resumeText.textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+        drop.classList.add('has-file');
+    });
 
-            sendToWebhook(payload);
+    bindForm('candidateForm', async () => {
+        const payload = {
+            type: 'candidate',
+            name: val('candName'),
+            phone: val('candPhone'),
+            email: val('candEmail'),
+            specialty: val('candRole'),
+            experience: val('candExperience'),
+            location: val('candCity'),
+            councilReg: val('candCouncilReg'),
+            bio: val('candBio'),
+            source: 'Website - Apply form'
+        };
+        if (resume?.files[0]) payload.resume = await readFile(resume.files[0]);
+        return {
+            payload,
+            success: `Thanks, ${payload.name.split(' ')[0]}! A recruiter will call you on ${payload.phone} within 24-48 hours.`,
+            whatsapp: `Hi Oxiv HR, I'm looking for a job. Name: ${payload.name}, Phone: ${payload.phone}, Role: ${payload.specialty}, Experience: ${payload.experience} yrs, City: ${payload.location}.`,
+            after: () => {
+                resumeText.textContent = 'Tap to upload your resume';
+                resume.parentElement.querySelector('.file-drop').classList.remove('has-file');
+            }
+        };
+    });
 
-            TRACKER_DB[phone] = {
-                name: name,
-                role: specialty,
-                hospital: 'Oxiv Recruiter Screening',
-                appId: 'OXIV-2026-' + Math.floor(100 + Math.random() * 900),
-                appliedDate: 'Just Now',
-                currentStageStep: 1,
-                statusTitle: 'Application Registered',
-                statusDetail: 'Your resume has been registered and synced to Google Sheets. Instant alert sent to udaykirancheruku@oxivhr.com.'
-            };
+    bindForm('employerForm', async form => {
+        const payload = {
+            type: 'employer',
+            placementType: form.querySelector('input[name="empModel"]:checked')?.value || 'Permanent Placement',
+            hospitalName: val('empFacility'),
+            contactPerson: val('empContact'),
+            phone: val('empPhone'),
+            email: val('empEmail'),
+            roleRequired: val('empRole'),
+            count: val('empCount'),
+            notes: val('empNotes')
+        };
+        return {
+            payload,
+            success: `Thank you! We've received your request for ${payload.count} × ${payload.roleRequired}. Our account manager will call you shortly.`,
+            whatsapp: `Hi Oxiv HR, staffing request from ${payload.hospitalName} (${payload.contactPerson}, ${payload.phone}): ${payload.count} x ${payload.roleRequired}, ${payload.placementType}. ${payload.notes}`
+        };
+    });
 
-            showToast(`Thank you ${name}! Your details have been logged to Google Sheet & email alert sent to Oxiv HR.`);
-            candForm.reset();
-            closeModal('candidateModal');
-        });
-    }
+    bindForm('quickJobApplyForm', async form => {
+        const title = form.dataset.jobTitle || '';
+        const payload = {
+            type: 'candidate',
+            name: val('applyName'),
+            phone: val('applyPhone'),
+            specialty: title,
+            experience: val('applyExp'),
+            location: '',
+            bio: `Quick apply: ${title} - ${form.dataset.jobPlace || ''}`,
+            source: 'Website - Quick Apply'
+        };
+        return {
+            payload,
+            success: `Your application for ${title} has been sent. We'll call you soon.`,
+            whatsapp: `Hi Oxiv HR, I'd like to apply for ${title} (${form.dataset.jobPlace || ''}). Name: ${payload.name}, Phone: ${payload.phone}, Experience: ${payload.experience} yrs.`,
+            modal: 'jobApplyModal'
+        };
+    });
 
-    // Employer Quick Form
-    const quickEmpForm = document.getElementById('quickEmployerForm');
-    if (quickEmpForm) {
-        quickEmpForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const placementType = document.getElementById('empPlacementType').value;
-            const hospitalName = document.getElementById('empHospitalName').value.trim();
-            const contactPerson = document.getElementById('empContactPerson').value.trim();
-            const phone = document.getElementById('empPhone').value.trim();
-            const roleRequired = document.getElementById('empRoleRequired').value;
-            const count = document.getElementById('empCount').value;
+    bindForm('contactForm', async () => {
+        const payload = {
+            type: 'contact',
+            name: val('contactName'),
+            email: val('contactEmail'),
+            phone: val('contactPhone'),
+            message: val('contactMessage')
+        };
+        return {
+            payload,
+            success: 'Thanks for your message. We will get back to you shortly.',
+            whatsapp: `Hi Oxiv HR, I'm ${payload.name} (${payload.phone}). ${payload.message}`
+        };
+    });
+}
 
-            const payload = {
-                type: 'employer',
-                placementType, hospitalName, contactPerson, phone, roleRequired, count, notes: `Submitted via Quick Form (${placementType})`
-            };
+function readFile(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: file.name, mimeType: file.type, data: String(reader.result).split(',')[1] });
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+    });
+}
 
-            sendToWebhook(payload);
+function bindForm(id, build) {
+    const form = document.getElementById(id);
+    if (!form) return;
 
-            showToast(`${placementType} request received for ${hospitalName}! Logged to Google Sheet & email alert sent.`);
-            quickEmpForm.reset();
-        });
-    }
+    form.addEventListener('submit', async e => {
+        e.preventDefault();
+        if (!validate(form)) return;
 
-    // Employer Modal Form
-    const modalEmpForm = document.getElementById('modalEmployerForm');
-    if (modalEmpForm) {
-        modalEmpForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const placementType = document.getElementById('modPlacementType').value;
-            const hospitalName = document.getElementById('modHospitalName').value.trim();
-            const contactPerson = document.getElementById('modContactPerson').value.trim();
-            const phone = document.getElementById('modPhone').value.trim();
-            const roleRequired = document.getElementById('modRole').value;
-            const count = document.getElementById('modCount').value;
-            const notes = document.getElementById('modNotes').value.trim();
+        const button = form.querySelector('button[type="submit"]');
+        const label = button.textContent;
+        button.disabled = true;
+        button.textContent = 'Sending…';
 
-            const payload = {
-                type: 'employer',
-                placementType, hospitalName, contactPerson, phone, roleRequired, count, notes
-            };
+        let job;
+        try {
+            job = await build(form);
+            job.payload.website = form.querySelector('input[name="website"]')?.value || '';
+            const result = await sendToBackend(job.payload);
+            if (result.status !== 'success') throw new Error(result.message || 'Submission failed');
+            form.reset();
+            job.after?.();
+            if (job.modal) closeModal(job.modal);
+            showSuccess(job.success);
+        } catch (err) {
+            const reason = err.message && err.message !== 'Failed to fetch' && !/NetworkError|Load failed/.test(err.message) ? `${err.message} ` : 'We could not send your details. ';
+            showToast(`${reason}You can send them to us on WhatsApp instead.`, job ? { label: 'Send on WhatsApp', href: whatsappLink(job.whatsapp) } : null, 'error');
+        } finally {
+            button.disabled = false;
+            button.textContent = label;
+        }
+    });
+}
 
-            sendToWebhook(payload);
-
-            showToast(`${placementType} requirement submitted for ${hospitalName}. Recruiter notified via email!`);
-            modalEmpForm.reset();
-            closeModal('employerModal');
-        });
-    }
-
-    // Quick Job Apply Form
-    const applyForm = document.getElementById('quickJobApplyForm');
-    if (applyForm) {
-        applyForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const name = document.getElementById('applyCandName').value.trim();
-            const phone = document.getElementById('applyCandPhone').value.trim();
-            const experience = document.getElementById('applyCandExp').value;
-            const jobId = document.getElementById('applyJobId').value;
-
-            const payload = {
-                type: 'candidate',
-                name, phone, specialty: `Applied for ${jobId}`, experience, location: 'Hyderabad', bio: 'Quick Apply Submission'
-            };
-
-            sendToWebhook(payload);
-
-            showToast(`Application submitted for ${name}! Oxiv HR will call you.`);
-            applyForm.reset();
-            closeModal('jobApplyModal');
-        });
-    }
-
-    // Contact Form
-    const contactForm = document.getElementById('contactForm');
-    if (contactForm) {
-        contactForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const name = document.getElementById('contactName').value.trim();
-            const email = document.getElementById('contactEmail').value.trim();
-            const phone = document.getElementById('contactPhone').value.trim();
-            const message = document.getElementById('contactMessage').value.trim();
-
-            const payload = {
-                type: 'candidate',
-                name, phone, email, specialty: 'General Contact Inquiry', experience: '0', location: 'Hyderabad', bio: message
-            };
-
-            sendToWebhook(payload);
-
-            showToast('Your message has been sent to udaykirancheruku@oxivhr.com.');
-            contactForm.reset();
-        });
+async function sendToBackend(payload) {
+    if (!API_URL) throw new Error('Online form is not configured.');
+    // text/plain keeps this a "simple" request that Google Apps Script accepts without a CORS preflight.
+    const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'submit', ...payload })
+    });
+    const text = await res.text();
+    try {
+        return JSON.parse(text);
+    } catch (err) {
+        // Usually means the Apps Script deployment is outdated or not authorised; log it to help diagnose.
+        console.error('Form backend returned a non-JSON reply:', res.status, text.slice(0, 500));
+        throw new Error('Unexpected server response.');
     }
 }
 
-// --- CANDIDATE APPLICATION TRACKER ---
-function initTracker() {
-    const checkBtn = document.getElementById('checkStatusBtn');
-    const input = document.getElementById('trackerInput');
-    const resultDiv = document.getElementById('trackerResult');
+/* ----------------------------------------------------------- toasts -- */
 
-    if (checkBtn && input && resultDiv) {
-        checkBtn.addEventListener('click', () => {
-            const val = input.value.trim();
-            if (!val) {
-                showToast('Please enter a valid phone number or Application ID.');
-                return;
-            }
-
-            const record = TRACKER_DB[val] || Object.values(TRACKER_DB).find(r => r.appId === val);
-
-            if (record) {
-                resultDiv.classList.remove('hidden');
-                resultDiv.innerHTML = `
-                    <div class="tracker-result-card">
-                        <div class="tracker-header-info">
-                            <div>
-                                <h3 style="color: var(--color-navy); font-size: 20px;">${record.name}</h3>
-                                <span style="font-size: 13px; color: var(--text-muted);">${record.role} • App ID: <strong>${record.appId}</strong></span>
-                            </div>
-                            <div style="text-align: right;">
-                                <span class="tag-verified">${record.statusTitle}</span>
-                                <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">Updated: ${record.appliedDate}</div>
-                            </div>
-                        </div>
-
-                        <p style="font-size: 14px; color: var(--color-navy); background: var(--color-cyan-light); padding: 12px 16px; border-radius: 8px; margin-bottom: 20px;">
-                            📌 <strong>Current Status:</strong> ${record.statusDetail}
-                        </p>
-
-                        <div class="timeline-steps">
-                            <div class="step-item ${record.currentStageStep >= 1 ? (record.currentStageStep > 1 ? 'completed' : 'active') : ''}">
-                                <div class="step-circle">${record.currentStageStep > 1 ? '✓' : '1'}</div>
-                                <div class="step-label">Sourced / Screened</div>
-                            </div>
-                            <div class="step-item ${record.currentStageStep >= 2 ? (record.currentStageStep > 2 ? 'completed' : 'active') : ''}">
-                                <div class="step-circle">${record.currentStageStep > 2 ? '✓' : '2'}</div>
-                                <div class="step-label">Client Shortlisted</div>
-                            </div>
-                            <div class="step-item ${record.currentStageStep >= 3 ? (record.currentStageStep > 3 ? 'completed' : 'active') : ''}">
-                                <div class="step-circle">${record.currentStageStep > 3 ? '✓' : '3'}</div>
-                                <div class="step-label">Interview Venue</div>
-                            </div>
-                            <div class="step-item ${record.currentStageStep >= 4 ? (record.currentStageStep > 4 ? 'completed' : 'active') : ''}">
-                                <div class="step-circle">${record.currentStageStep > 4 ? '✓' : '4'}</div>
-                                <div class="step-label">Selected</div>
-                            </div>
-                            <div class="step-item ${record.currentStageStep >= 5 ? 'completed' : ''}">
-                                <div class="step-circle">${record.currentStageStep >= 5 ? '✓' : '5'}</div>
-                                <div class="step-label">Joined Clinic/Hospital</div>
-                            </div>
-                        </div>
-                    </div>
-                `;
-            } else {
-                resultDiv.classList.remove('hidden');
-                resultDiv.innerHTML = `
-                    <div class="tracker-result-card" style="text-align: center; border-color: rgba(239, 68, 68, 0.4);">
-                        <h4 style="color: #ef4444; margin-bottom: 8px;">No Application Record Found</h4>
-                        <p style="font-size: 14px; color: var(--text-muted);">No candidate record matching "${val}" was found in our active database.</p>
-                        <p style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Try demo numbers: <strong>8309972506</strong> or <strong>8985348506</strong> or submit a new resume.</p>
-                    </div>
-                `;
-            }
-        });
-    }
-}
-
-// --- TOAST NOTIFICATION SYSTEM ---
-function showToast(message) {
+function showToast(message, action, variant) {
     const container = document.getElementById('toastContainer');
     if (!container) return;
-
-    const toast = document.createElement('div');
-    toast.className = 'toast';
-    toast.textContent = message;
-
-    container.appendChild(toast);
-
+    const toast = el('div', variant === 'error' ? 'toast toast-error' : 'toast');
+    toast.setAttribute('role', variant === 'error' ? 'alert' : 'status');
+    toast.append(el('span', '', message));
+    if (action) {
+        const link = el('a', 'toast-action', action.label);
+        link.href = action.href;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        toast.append(link);
+    }
+    const close = el('button', 'toast-close', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.addEventListener('click', () => toast.remove());
+    toast.append(close);
+    container.append(toast);
     setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateX(50px)';
-        toast.style.transition = 'all 0.3s ease';
+        toast.classList.add('toast-hide');
         setTimeout(() => toast.remove(), 300);
-    }, 3500);
+    }, action ? 15000 : 5000);
 }
