@@ -1,3 +1,0 @@
-# Keep the Oxiv Workspace server code out of the GitHub Pages website build
-exclude:
-  - crm
