@@ -463,34 +463,6 @@ function initForms() {
             whatsapp: `Hi Oxiv HR, I'm ${payload.name} (${payload.phone}). ${payload.message}`
         };
     });
-
-    // Digital marketing page: "Enquire" links on service cards pre-tick that service.
-    document.addEventListener('click', e => {
-        const link = e.target.closest('[data-service]');
-        if (!link) return;
-        document.querySelectorAll('input[name="mkService"]').forEach(box => {
-            if (box.value === link.dataset.service) box.checked = true;
-        });
-    });
-
-    bindForm('marketingForm', async form => {
-        const services = [...form.querySelectorAll('input[name="mkService"]:checked')].map(box => box.value);
-        const business = val('mkBusiness');
-        const serviceText = services.length ? services.join(', ') : 'Not sure yet';
-        const notes = val('mkMessage');
-        const payload = {
-            type: 'contact',
-            name: val('mkName'),
-            phone: val('mkPhone'),
-            email: val('mkEmail'),
-            message: `[Digital marketing enquiry] Business: ${business} | Services: ${serviceText}${notes ? ` | Notes: ${notes}` : ''}`
-        };
-        return {
-            payload,
-            success: `Thanks, ${payload.name.split(' ')[0]}! We'll call you on ${payload.phone} within one working day to plan your free consultation.`,
-            whatsapp: `Hi Oxiv, I'm ${payload.name} from ${business} (${payload.phone}). I'm interested in digital marketing: ${serviceText}. ${notes}`
-        };
-    });
 }
 
 function readFile(file) {
